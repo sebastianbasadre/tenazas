@@ -1920,6 +1920,14 @@ Excluidos via `.gitignore`:
 - Docker host principal
 - Tenazas corre acá en container 'openclaw'
 
+## Infraestructura — VM tenazas-mcp-gateway (dentro del NAS)
+- VM de Synology VMM corriendo EN el NAS (no es host físico aparte)
+- IP: 192.168.2.91 (DHCP) — MAC 02:11:32:26:e7:67 — 2 CPU / 4 GB, Legacy BIOS
+- Aloja: tenazas-mcp, tenazas-oauth-proxy, tenazas-tunnel (systemd)
+- `journalctl -u tenazas-oauth-proxy` se corre EN LA VM, no en el NAS (ahí da not-found)
+- Sin guest agent (VMM muestra IP "-"), no responde ping, inicio automático = No
+- Detalle completo: docs/tenazas-mcp-gateway-vm.md
+
 ## Containers Docker (20 en producción)
 
 | Container | Imagen | Función |
