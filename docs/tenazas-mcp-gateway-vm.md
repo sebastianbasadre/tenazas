@@ -36,7 +36,29 @@ Paths según [deploy_applications_mcp.py](../tools/deploy_applications_mcp.py) y
 
 Contrato de seguridad del proxy: [tenazas-oauth-proxy.md](tenazas-oauth-proxy.md).
 
+## Qué cliente usa el túnel
+
+`tenazas-tunnel` es el **OpenAI Secure MCP Tunnel** (`tunnel-client-runtime`):
+hace polling al control plane `api.openai.com:443` y reenvía comandos al MCP
+local `https://localhost:8445/mcp` (server `tenazas-readonly-test`). OAuth vía
+Auth0. Es el conector que usa el chat de ChatGPT para hablar con Tenazas.
+Health local del túnel: `127.0.0.1:8080`.
+
+## Incidente 2026-11-30 → 2026-12-05: el chat devolvía 429
+
+- La VM se detuvo el 30/11 a las 17:53 UTC. Como el inicio automático está en
+  **No**, quedó apagada hasta el 05/12 a las 00:55 UTC (boot `ab971bb4…`).
+- Mientras tanto no había cliente de túnel conectado. El chat del lado de
+  OpenAI respondía con error (429) porque no tenía con quién hablar.
+- Cuando se volvió a encender la VM: el túnel se conectó, la sesión MCP se
+  inicializó y el discovery fue reenviado. El proxy devolvió 200/202. Hubo un
+  413 y dos 405 al arranque, durante el probe inicial; no se repitieron.
+- Solución de fondo: activar el inicio automático en VMM.
+
 ## Trampas conocidas
+
+- **El chat responde 429 o "error de túnel"**: lo primero es verificar que la
+  VM esté encendida y que `tenazas-tunnel` esté activo.
 
 - **`journalctl -u tenazas-oauth-proxy` en el NAS no devuelve nada**: la unit
   vive en la VM, no en DSM. En el NAS, `systemctl status` da `not-found`.
