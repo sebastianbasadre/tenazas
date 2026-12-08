@@ -142,15 +142,21 @@ def install(bundle, expected):
         f"r=SkillsClient('{CONFIG}/config.json').call('search_notes',{{'query':'tenazas'}}); "
         "assert r['ok'], r; print('SKILLS_SSH_OK')"
     )
-    subprocess.run(
+    checked = subprocess.run(
         [
             "runuser", "-u", "tenazas-mcp", "--", "/usr/bin/env", "PYTHONPATH=" + str(gateway_new),
             "/usr/bin/python3", "-B", "-c", preflight,
         ],
-        check=True,
         capture_output=True,
         timeout=15,
+        text=True,
     )
+    if checked.returncode or "SKILLS_SSH_OK" not in checked.stdout:
+        # Nothing is switched yet; say why, and what to remove before a retry.
+        tail = (checked.stderr or checked.stdout).strip()[-400:]
+        raise ValueError(
+            f"Preflight failed: {tail} | before retrying remove {gateway_new}, {proxy_new.parent}, {CONFIG}, {backup}"
+        )
     effective = property("tenazas-mcp.service", "ExecStart")
     match = re.search(r"argv\[\]=(.*?);", effective)
     if not match:
@@ -185,7 +191,13 @@ systemctl restart tenazas-oauth-proxy.service
 systemctl start tenazas-mcp.service
 """
     new_file(backup / "rollback.sh", rollback, 0o700)
-    run("systemd-analyze", "verify", "tenazas-mcp.service", "tenazas-oauth-proxy.service")
+    try:
+        run("systemd-analyze", "verify", "tenazas-mcp.service", "tenazas-oauth-proxy.service")
+    except Exception:
+        # Not switched yet: take the drop-ins away so no later reload activates them.
+        gateway_dropin.unlink(missing_ok=True)
+        proxy_dropin.unlink(missing_ok=True)
+        raise
     run("systemctl", "daemon-reload")
     try:
         # The old proxy must never front add_note: it would not check write:notes.

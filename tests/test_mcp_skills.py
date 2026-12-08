@@ -308,3 +308,87 @@ def test_installer_patch_handles_pure_insertions_and_refuses_drift():
     assert apply_text(before, patch) == after
     with pytest.raises(ValueError, match="review required"):
         apply_text(before.replace("return 1", "return 3"), patch)
+
+
+# ── review round 1 ─────────────────────────────────────────────────────────
+
+def link_dir(link, target):
+    """A symlink, or a junction where Windows refuses symlinks."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        try:
+            import _winapi
+        except ImportError:
+            pytest.skip("directory links not permitted here")
+        _winapi.CreateJunction(str(target), str(link))
+
+
+def test_add_note_refuses_a_linked_inbox_folder(isolated):
+    outside = isolated.root / "outside"
+    outside.mkdir()
+    (isolated.vault / "Tenazas").mkdir()
+    link_dir(isolated.vault / "Tenazas" / "Inbox", outside)
+    with pytest.raises(ValueError, match="enlace"):
+        runner.dispatch("add_note", {"text": "hola"})
+    assert list(outside.iterdir()) == []
+
+
+def test_add_note_refuses_a_linked_tenazas_folder(isolated):
+    outside = isolated.root / "outside"
+    (outside / "Inbox").mkdir(parents=True)
+    link_dir(isolated.vault / "Tenazas", outside)
+    with pytest.raises(ValueError, match="enlace"):
+        runner.dispatch("add_note", {"text": "hola"})
+    assert list((outside / "Inbox").iterdir()) == []
+
+
+def test_add_note_refuses_a_linked_day_file(isolated):
+    from datetime import datetime
+
+    target = isolated.root / "victim.txt"
+    target.write_text("original", encoding="utf-8")
+    inbox = isolated.vault / "Tenazas" / "Inbox"
+    inbox.mkdir(parents=True)
+    try:
+        os.symlink(target, inbox / f"{datetime.now():%Y-%m-%d}.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not permitted here")
+    with pytest.raises(ValueError, match="enlace"):
+        runner.dispatch("add_note", {"text": "hola"})
+    assert target.read_text(encoding="utf-8") == "original"
+
+
+def test_a_full_length_note_is_saved_whole(isolated):
+    from skills_pack import notes
+
+    assert len(runner.SOURCE_MARK) + 1 + contract.MAX_NOTE_TEXT <= notes.MAX_NOTE
+    text = "x" * (contract.MAX_NOTE_TEXT - 10) + "0123456789"
+    result = runner.dispatch("add_note", {"text": text})
+    body = (isolated.vault / result["saved_to"]).read_text(encoding="utf-8")
+    assert "0123456789\n" in body and result["characters"] == len(text)
+
+
+def test_proxy_write_tools_match_the_contracts():
+    from workspace.runtime import mcp_applications_contract as applications
+    from workspace.runtime import mcp_oauth_proxy as proxy
+
+    assert proxy.NOTES_WRITE_TOOLS == contract.WRITE_TOOLS
+    assert proxy.APPLICATION_WRITE_TOOLS == applications.WRITE_TOOLS
+    assert set(proxy.WRITE_SCOPES) == contract.WRITE_TOOLS | applications.WRITE_TOOLS
+
+
+def test_relations_keep_insertion_order_and_report_truncation():
+    knowledge_graph.add_relation("NAS", "usa", "Zeta")
+    knowledge_graph.add_relation("NAS", "usa", "Alfa")
+    found = knowledge_graph.lookup("NAS")
+    assert [r["entity"] for r in found["outgoing"]] == ["Zeta", "Alfa"]
+    assert found["truncated"] is False
+    for i in range(knowledge_graph.MAX_LOOKUP_RELATIONS):
+        knowledge_graph.add_relation(f"svc{i:02d}", "depende de", "NAS")
+    result = runner.dispatch("get_knowledge", {"name": "NAS"})
+    conforms(result, output_schema("get_knowledge"))
+    assert len(result["entity"]["incoming"]) == knowledge_graph.MAX_LOOKUP_RELATIONS
+    assert result["entity"]["truncated"] is False
+    knowledge_graph.add_relation("svc-extra", "depende de", "NAS")
+    assert runner.dispatch("get_knowledge", {"name": "NAS"})["entity"]["truncated"] is True

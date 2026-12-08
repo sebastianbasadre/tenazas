@@ -43,8 +43,16 @@ Expired cache refresh failure fails closed rather than accepting unvalidated tok
 The public JSON-RPC allowlist remains exactly initialize, notifications/initialized,
 ping, server/discover and tools/list. All other methods, including tools/call, require
 JWT validation. Request method must be a string. IDs, protocol, arguments and metadata
-are forwarded intact and validated by the existing gateway, which exposes exactly
-six read-only tools and one coherent snapshot generation per call.
+are forwarded intact and validated by the existing gateway, which exposes the
+read-only infrastructure tools (one coherent snapshot generation per call) plus,
+when configured, the job-assistant and skills tools.
+
+Write tools need a second scope, checked here on the validated JWT before the
+request is forwarded (`WRITE_SCOPES` in the proxy): the job-assistant writes need
+`write:applications` and `add_note` needs `write:notes`. Neither scope authorizes
+the other's tools. A test holds each set equal to the write tools its contract
+declares. See [application-followup-assistant.md](application-followup-assistant.md)
+and [chatgpt-skills-mcp.md](chatgpt-skills-mcp.md).
 
 The upstream transport uses direct HTTPS with default certificate verification,
 an exact URL allowlist and no ambient proxies or redirect following. Every

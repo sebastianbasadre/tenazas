@@ -114,18 +114,23 @@ def lookup(name: str) -> dict | None:
             if not row:
                 return None
             key = row[3]
+        # Insertion order, as Telegram always listed them; one extra row tells truncation.
         out_rel = conn.execute("SELECT r.rel, e.name FROM relations r JOIN entities e "
-                               "ON e.key = r.dst WHERE r.src = ? ORDER BY e.name LIMIT ?",
-                               (key, MAX_LOOKUP_RELATIONS)).fetchall()
+                               "ON e.key = r.dst WHERE r.src = ? ORDER BY r.created_at, r.rowid LIMIT ?",
+                               (key, MAX_LOOKUP_RELATIONS + 1)).fetchall()
         in_rel = conn.execute("SELECT r.rel, e.name FROM relations r JOIN entities e "
-                              "ON e.key = r.src WHERE r.dst = ? ORDER BY e.name LIMIT ?",
-                              (key, MAX_LOOKUP_RELATIONS)).fetchall()
+                              "ON e.key = r.src WHERE r.dst = ? ORDER BY r.created_at, r.rowid LIMIT ?",
+                              (key, MAX_LOOKUP_RELATIONS + 1)).fetchall()
+    truncated = len(out_rel) > MAX_LOOKUP_RELATIONS or len(in_rel) > MAX_LOOKUP_RELATIONS
     return {
         "name": row[0],
         "type": row[1],
         "attributes": json.loads(row[2]),
-        "outgoing": [{"relation": r, "label": REL_LABEL.get(r, r), "entity": n} for r, n in out_rel],
-        "incoming": [{"relation": r, "label": REL_LABEL.get(r, r), "entity": n} for r, n in in_rel],
+        "outgoing": [{"relation": r, "label": REL_LABEL.get(r, r), "entity": n}
+                     for r, n in out_rel[:MAX_LOOKUP_RELATIONS]],
+        "incoming": [{"relation": r, "label": REL_LABEL.get(r, r), "entity": n}
+                     for r, n in in_rel[:MAX_LOOKUP_RELATIONS]],
+        "truncated": truncated,
     }
 
 

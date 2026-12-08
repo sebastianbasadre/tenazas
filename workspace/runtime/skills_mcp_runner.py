@@ -28,7 +28,10 @@ def dispatch(name, arguments):
         }
     if name == "add_note":
         text = arguments["text"].strip()
-        path = notes.capture(f"{SOURCE_MARK} {text}")
+        try:
+            path = notes.capture(f"{SOURCE_MARK} {text}")
+        except notes.UnsafeVault:
+            raise ValueError("El Inbox del vault es un enlace; no escribí la nota.") from None
         return {"saved_to": path.relative_to(notes.vault()).as_posix(), "characters": len(text)}
     if name == "get_knowledge":
         entity = knowledge_graph.lookup(arguments["name"])

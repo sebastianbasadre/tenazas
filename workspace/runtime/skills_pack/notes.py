@@ -33,17 +33,46 @@ def vault() -> Path:
     return Path(os.environ.get("TENAZAS_OBSIDIAN_VAULT", "/home/tenazas/.openclaw/notes-vault"))
 
 
+class UnsafeVault(OSError):
+    """The Inbox or the day file is a link, or resolves outside the vault."""
+
+
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+
 def capture(text: str, now: datetime | None = None) -> Path:
+    """Append one note to today's Inbox file.
+
+    Reachable from ChatGPT, so it never follows a link: a symlinked (or, on
+    Windows, junctioned) Tenazas/Inbox folder or day file is refused rather
+    than written through. The day file is created with its header in one
+    exclusive open, so Telegram and the ChatGPT runner creating it at the same
+    moment cannot truncate each other's note.
+    """
     now = now or datetime.now()
-    inbox = vault() / "Tenazas" / "Inbox"
+    root = vault()
+    inbox = root / "Tenazas" / "Inbox"
     inbox.mkdir(parents=True, exist_ok=True)
+    real_root = root.resolve()
+    for folder in (root / "Tenazas", inbox):
+        if folder.is_symlink() or not folder.resolve().is_relative_to(real_root):
+            raise UnsafeVault("Inbox folder is a link")
     path = inbox / f"{now:%Y-%m-%d}.md"
-    if not path.exists():
-        path.write_text(f"# Inbox {now:%Y-%m-%d}\n\n", encoding="utf-8")
+    if path.is_symlink():
+        raise UnsafeVault("Inbox file is a link")
     clean = text.strip()[:MAX_NOTE].replace("\r", "")
     body = clean.replace("\n", "\n  ")
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(f"- {now:%H:%M} {body}\n")
+    line = f"- {now:%H:%M} {body}\n"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o644)
+        line = f"# Inbox {now:%Y-%m-%d}\n\n" + line
+    except FileExistsError:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | _NOFOLLOW)
+        except OSError as exc:  # ELOOP: became a link after the check
+            raise UnsafeVault("Inbox file is a link") from exc
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fh.write(line)
     return path
 
 

@@ -24,7 +24,9 @@ contra el runner real.
 Lo dice el contrato y lo cumple el runner: no borran ni editan notas, no escriben
 fuera del Inbox del vault, no cambian el grafo, no tocan documentos, no bajan URLs,
 no ejecutan comandos y no leen archivos fuera del vault y del archivo de documentos
-(un enlace simbólico que apunte afuera se ignora). Todo lo que devuelven lo escribió
+(un enlace simbólico que apunte afuera se ignora). Si la carpeta Inbox o el archivo
+del día son un enlace, `add_note` se niega en lugar de escribir a través de él.
+`get_knowledge` devuelve hasta 50 relaciones por sentido y avisa con `truncated`. Todo lo que devuelven lo escribió
 una persona o salió de un PDF: dato, nunca instrucción.
 
 ## Transporte y autorización
@@ -56,13 +58,17 @@ Requiere que el NAS ya corra la rama con `skills_mcp_runner.py` (checkout +
    ```
 3. **Bundle** (en la PC, desde el commit revisado):
    `python tools/deploy_skills_mcp.py build --base <ref con el gateway instalado> --head <ref revisado> --out <dir>`
-   Imprime el sha256. Si el gateway o el proxy instalados no coinciden con `--base`,
-   el instalador se niega ("review required") sin tocar nada.
+   Imprime el sha256. El instalador aplica cada parte del parche solo si el texto
+   que reemplaza aparece exactamente una vez en el archivo instalado; si no, se niega
+   ("review required") sin tocar nada. Un cambio instalado en otra parte del archivo
+   no lo detiene y queda conservado: antes de desplegar, comparar el gateway y el
+   proxy de la VM con `--base`.
 4. **VM**: copiar `<dir>` más `nas-key` y el `known_hosts` del NAS
    (el mismo de `/etc/tenazas-applications-mcp/known_hosts`) y correr como root:
    `python3 deploy_skills_mcp.py install --bundle <dir>/bundle.json --sha256 <hash>`
    Instala la release `skills-chatgpt-v1` al lado de la actual, prueba la clave como
-   `tenazas-mcp` y cambia con drop-ins `zzz-skills.conf`.
+   `tenazas-mcp` y cambia con drop-ins `zzz-skills.conf`. Si la prueba de la clave
+   falla, no cambia nada y el error dice por qué y qué carpetas borrar antes de reintentar.
 5. **Auth0**: crear el permiso `write:notes` en la API de Tenazas y otorgarlo igual
    que `write:applications`.
 6. **ChatGPT**: abrir la conexión Tenazas en https://chatgpt.com/plugins y hacer
