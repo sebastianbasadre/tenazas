@@ -103,6 +103,22 @@ ROUTES: list[tuple[str, re.Pattern]] = [
 ]
 
 
+_PRIORITY = {
+    "skill:browser": dict(ROUTES)["skill:browser"],
+    "skill:google-workspace": re.compile(r"(?:portafolio|portfolio|cartera).{0,30}\b(?:planilla|sheet)", _I),
+}
+
+
+def classify_priority(text: str) -> str | None:
+    """Pack messages that must win over the job-search/IOL/finance tiers because
+    they name their words ("broker", "portafolio"): a browser command or a
+    portfolio export to Sheets. Nothing else; other Drive phrases keep their order."""
+    for category, pattern in _PRIORITY.items():
+        if pattern.search(text or ""):
+            return category
+    return None
+
+
 def classify(text: str) -> str | None:
     """Return a skills-pack category for the message, or None."""
     for category, pattern in ROUTES:

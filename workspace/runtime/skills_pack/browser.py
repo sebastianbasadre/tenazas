@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import unicodedata
 import urllib.parse
 
 from . import common
@@ -46,35 +47,61 @@ def domain_allowed(url: str) -> bool:
     return any(host == d or host.endswith("." + d) for d in action_domains())
 
 
+CLICK_VERBS = {"click", "clic", "clickeá", "hacé_clic"}
+FILL_VERBS = {"fill", "completá", "escribí"}
+WAIT_VERBS = {"wait", "esperá"}
+_SMART_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u201e": '"', "\u00ab": '"', "\u00bb": '"',
+                               "\u2018": "'", "\u2019": "'", "\u201a": "'"})
+
+
+def normalize_command(text: str) -> str:
+    """NFC accents and straight quotes: phones send “smart” quotes and NFD accents."""
+    return unicodedata.normalize("NFC", text or "").translate(_SMART_QUOTES)
+
+
 def parse_steps(text: str) -> tuple[str, list[dict]]:
-    """'navegador: URL | click "X" | fill "Campo" "valor"' → (url, steps)."""
-    parts = [p.strip() for p in text.split("|")]
+    """'navegador: URL | click "X" | fill "Campo" "valor"' → (url, steps).
+
+    Errors never quote the step: it may hold a typed value, and the error is
+    shown in the reply, which is stored in history and feedback.
+    """
+    parts = [p.strip() for p in normalize_command(text).split("|")]
     url_match = URL_RE.search(parts[0])
     if not url_match:
         raise ValueError("falta la URL")
     steps = []
-    for part in parts[1:]:
+    for number, part in enumerate(parts[1:], 1):
         if not part:
             continue
-        tokens = shlex.split(part)
+        try:
+            tokens = shlex.split(part)
+        except ValueError:
+            raise ValueError(f"el paso {number} tiene comillas sin cerrar") from None
         verb = tokens[0].lower()
-        if verb in ("click", "clic", "clickeá", "hacé_clic") and len(tokens) == 2:
+        if verb in CLICK_VERBS and len(tokens) == 2:
             steps.append({"click": tokens[1]})
-        elif verb in ("fill", "completá", "escribí") and len(tokens) == 3:
+        elif verb in FILL_VERBS and len(tokens) == 3:
             steps.append({"fill": [tokens[1], tokens[2]]})
-        elif verb in ("wait", "esperá") and len(tokens) == 2 and tokens[1].isdigit():
+        elif verb in WAIT_VERBS and len(tokens) == 2 and tokens[1].isdigit():
             steps.append({"wait_ms": min(int(tokens[1]), 10_000)})
         else:
-            raise ValueError(f"no entiendo el paso \"{part}\"")
+            raise ValueError(f"no entiendo el paso {number}")
     return url_match.group(0), steps
 
 
-_FILL_VERBS = {"fill", "completá", "completa", "escribí", "escribi"}
+# Every verb parse_steps types with, plus spellings close enough that the owner
+# may have meant one: hiding too much in a log costs nothing.
+_REDACT_VERBS = FILL_VERBS | {"completa", "escribi", "escribe", "type", "tipeá", "tipea"}
 
 
 def _segment_verb(segment: str) -> str:
-    words = segment.strip().split(None, 1)
-    return words[0].strip("\"'").lower() if words else ""
+    """The first word as shlex reads it (f"ill", fi\\ll and 'fi'll are all "fill")."""
+    segment = normalize_command(segment).strip()
+    try:
+        tokens = shlex.split(segment)
+    except ValueError:
+        tokens = re.sub(r"[\\\"']", "", segment).split()
+    return tokens[0].lower() if tokens else ""
 
 
 def redact_typed_values(text: str) -> str:
@@ -92,7 +119,7 @@ def redact_typed_values(text: str) -> str:
     head, _, tail = text.partition("|")
     if not URL_RE.search(head):
         return text
-    if not any(_segment_verb(part) in _FILL_VERBS for part in tail.split("|")):
+    if not any(_segment_verb(part) in _REDACT_VERBS for part in tail.split("|")):
         return text
     return f"{head.rstrip()} | [pasos ocultos: incluyen valores escritos]"
 

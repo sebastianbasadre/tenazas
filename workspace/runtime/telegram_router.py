@@ -434,8 +434,9 @@ INTERCEPTED_SKILLS = {
 # Skills pack (workspace/runtime/skills_pack): ten deterministic skills.
 try:
     from skills_pack import HANDLERS as _PACK_HANDLERS, classify as _pack_classify
+    from skills_pack import classify_priority as _pack_priority
 except Exception:  # keep the router alive if the pack fails to import
-    _PACK_HANDLERS, _pack_classify = {}, None
+    _PACK_HANDLERS, _pack_classify, _pack_priority = {}, None, None
 PACK_SKILLS = set(_PACK_HANDLERS)
 INTERCEPTED_SKILLS |= PACK_SKILLS
 
@@ -506,9 +507,9 @@ def classify_intent(text: str) -> str:
 
     # Tier 0: skills that name words of the tiers below ("broker", "portafolio"):
     # a browser step command or a portfolio export to Sheets.
-    if _pack_classify is not None:
-        _early = _pack_classify(text)
-        if _early in ("skill:browser", "skill:google-workspace"):
+    if _pack_priority is not None:
+        _early = _pack_priority(text)
+        if _early:
             _log({"action": "classified", "category": _early,
                   "text": text[:80], "tier": "skills_pack_priority"})
             return _early

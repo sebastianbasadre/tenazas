@@ -1138,5 +1138,89 @@ class TestReviewProxyFourthRound(TestReviewEgressProxy):
         self.assertTrue(out.endswith(b"ok"))
         self.assertIn(s.AF_INET6, made)
 
+
+# ── Regressions from the fifth independent review (2026-12-08) ───────
+
+
+class TestReviewFifthRound(PackTestCase):
+    def test_only_the_portfolio_export_and_browser_jump_the_queue(self):
+        import telegram_router
+        self.assertEqual(telegram_router.classify_intent(
+            "preparame el CV para la vacante 3 y guardalo en mi drive"), "agent:job_search")
+        self.assertEqual(telegram_router.classify_intent("pasá el saldo de IOL a google drive"), "iol_broker")
+        self.assertEqual(telegram_router.classify_intent("exportá el portafolio a la planilla"),
+                         "skill:google-workspace")
+        self.assertEqual(telegram_router.classify_intent(
+            'navegador: https://broker.example.com | click "Entrar"'), "skill:browser")
+
+    def test_step_errors_never_echo_the_step(self):
+        env = {"TENAZAS_BROWSER_ACTION_DOMAINS": "bank.com"}
+        for msg in ('navegador: https://bank.com | fill "Clave" hunter 2',
+                    'navegador: https://bank.com | fill "Clave" "hunter2',
+                    'navegador: https://bank.com | escribe "Clave" "hunter2"'):
+            with self.subTest(msg=msg), mock.patch.dict(os.environ, env):
+                out = browser.handle("", msg)
+                self.assertFalse(out["success"])
+                self.assertNotIn("hunter", out["output"])
+
+    def test_smart_quotes_and_nfd_accents_parse(self):
+        import unicodedata
+        url, steps = browser.parse_steps("navegador: https://x.com | fill “Clave” “my pass”")
+        self.assertEqual(steps, [{"fill": ["Clave", "my pass"]}])
+        nfd = unicodedata.normalize("NFD", 'navegador: https://x.com | completá "Clave" "v"')
+        self.assertEqual(browser.parse_steps(nfd)[1], [{"fill": ["Clave", "v"]}])
+
+    def test_every_spelling_that_parses_as_fill_is_redacted(self):
+        import unicodedata
+        for msg in ('navegador: https://x.com | f"ill" "Clave" "hunter2"',
+                    'navegador: https://x.com | fi\\ll "Clave" "hunter2"',
+                    "navegador: https://x.com | 'fi'll \"Clave\" \"hunter2\"",
+                    "navegador: https://x.com | “fill” “Clave” “hunter2”",
+                    unicodedata.normalize("NFD", 'navegador: https://x.com | completá "Clave" "hunter2"'),
+                    'navegador: https://x.com | FILL "Clave" "hunter2"'):
+            with self.subTest(msg=msg):
+                self.assertNotIn("hunter2", browser.redact_typed_values(msg))
+
+
+class TestReviewProxyFifthRound(TestReviewEgressProxy):
+    def test_one_way_relay_returns_when_the_client_speaks(self):
+        import socket as s
+        import threading
+        upstream = s.socket()
+        upstream.bind(("127.0.0.1", 0))
+        upstream.listen(1)
+        port = upstream.getsockname()[1]
+        release = threading.Event()
+
+        def serve():  # answers keep-alive and holds the connection open
+            conn, _ = upstream.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
+                release.wait(15)
+
+        threading.Thread(target=serve, daemon=True).start()
+        real_blocked = self.server.ip_blocked
+        infos = [(2, 1, 6, "", ("127.0.0.1", port))]
+        with mock.patch.object(self.server.socket, "getaddrinfo", return_value=infos), \
+                mock.patch.object(self.server, "ip_blocked",
+                                  side_effect=lambda ip: str(ip) != "127.0.0.1" and real_blocked(ip)), \
+                self.server.EgressProxy() as proxy, s.socket(s.AF_INET, s.SOCK_STREAM) as c:
+            c.settimeout(10)
+            c.connect(("127.0.0.1", proxy.server_address[1]))
+            c.sendall(f"GET http://a.example:{port}/ HTTP/1.1\r\n\r\n".encode())
+            self.assertTrue(c.recv(65536).endswith(b"ok"))
+            started = time.monotonic()
+            c.sendall(b"GET http://b.example/ HTTP/1.1\r\n\r\n")
+            try:
+                tail = c.recv(65536)
+            except OSError:
+                tail = b""
+            elapsed = time.monotonic() - started
+        release.set()
+        upstream.close()
+        self.assertEqual(tail, b"")
+        self.assertLess(elapsed, 3)  # not held until the upstream lets go
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
