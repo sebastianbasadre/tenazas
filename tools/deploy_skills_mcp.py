@@ -36,6 +36,46 @@ CONFIG = Path("/etc/tenazas-skills-mcp")
 DROPIN = "zzz-skills.conf"  # sorts after zzz-applications.conf, so its ExecStart wins
 
 
+TUNNEL = "tenazas-tunnel.service"
+
+
+def switch_commands(tunnel_was_active):
+    """The systemctl calls that switch releases, in order.
+
+    The old proxy must never front add_note (it would not check write:notes),
+    so the gateway stops before the proxy restarts. tenazas-tunnel declares
+    Requires= on both services: stopping the gateway stops the tunnel too, and
+    starting them does not start it again (it exits 0, so Restart=on-failure
+    does not either). On 2026-12-08 that left ChatGPT without Tenazas until
+    the tunnel was started by hand; so it is started here when it was running.
+    """
+    commands = [
+        ("systemctl", "stop", "tenazas-mcp.service"),
+        ("systemctl", "restart", "tenazas-oauth-proxy.service"),
+        ("systemctl", "start", "tenazas-mcp.service"),
+    ]
+    active = ["tenazas-mcp.service", "tenazas-oauth-proxy.service"]
+    if tunnel_was_active:
+        commands.append(("systemctl", "start", TUNNEL))
+        active.append(TUNNEL)
+    commands.append(("systemctl", "is-active", *active))
+    return commands
+
+
+def rollback_script(gateway_dropin, proxy_dropin, backup):
+    # The tunnel is stopped with the gateway (Requires=); bring it back with it.
+    return f"""#!/bin/sh
+set -eu
+systemctl stop tenazas-mcp.service
+mv {gateway_dropin} {backup}/disabled-gateway.conf
+mv {proxy_dropin} {backup}/disabled-proxy.conf
+systemctl daemon-reload
+systemctl restart tenazas-oauth-proxy.service
+systemctl start tenazas-mcp.service
+systemctl start {TUNNEL}
+"""
+
+
 def patch_between(before, after, name):
     # Context lines are required: apply_text refuses a hunk with no "before" text.
     return "".join(
@@ -181,16 +221,10 @@ def install(bundle, expected):
         f"[Service]\nWorkingDirectory={proxy_new}\nEnvironment=PYTHONPATH={proxy_new}\n",
         0o644,
     )
-    rollback = f"""#!/bin/sh
-set -eu
-systemctl stop tenazas-mcp.service
-mv {gateway_dropin} {backup}/disabled-gateway.conf
-mv {proxy_dropin} {backup}/disabled-proxy.conf
-systemctl daemon-reload
-systemctl restart tenazas-oauth-proxy.service
-systemctl start tenazas-mcp.service
-"""
-    new_file(backup / "rollback.sh", rollback, 0o700)
+    new_file(backup / "rollback.sh", rollback_script(gateway_dropin, proxy_dropin, backup), 0o700)
+    tunnel_was_active = subprocess.run(
+        ["systemctl", "is-active", "--quiet", TUNNEL], check=False
+    ).returncode == 0
     try:
         run("systemd-analyze", "verify", "tenazas-mcp.service", "tenazas-oauth-proxy.service")
     except Exception:
@@ -200,11 +234,8 @@ systemctl start tenazas-mcp.service
         raise
     run("systemctl", "daemon-reload")
     try:
-        # The old proxy must never front add_note: it would not check write:notes.
-        run("systemctl", "stop", "tenazas-mcp.service")
-        run("systemctl", "restart", "tenazas-oauth-proxy.service")
-        run("systemctl", "start", "tenazas-mcp.service")
-        run("systemctl", "is-active", "tenazas-mcp.service", "tenazas-oauth-proxy.service")
+        for command in switch_commands(tunnel_was_active):
+            run(*command)
     except Exception:
         run("/bin/sh", str(backup / "rollback.sh"))
         raise

@@ -494,3 +494,27 @@ def test_chatgpt_notes_are_readable_by_the_vault_sync(isolated):
     assert stat.S_IMODE(day.stat().st_mode) == 0o644
     assert stat.S_IMODE(day.parent.stat().st_mode) == 0o755
     assert stat.S_IMODE((isolated.vault / "Tenazas").stat().st_mode) == 0o755
+
+
+# ── deploy on 2026-12-08: the tunnel stayed down ───────────────────────────
+
+def test_switch_restarts_the_tunnel_that_the_gateway_stop_took_down():
+    from tools.deploy_skills_mcp import TUNNEL, switch_commands
+
+    commands = switch_commands(tunnel_was_active=True)
+    names = [c[1:] for c in commands]
+    assert names.index(("stop", "tenazas-mcp.service")) < names.index(("restart", "tenazas-oauth-proxy.service"))
+    assert names.index(("start", "tenazas-mcp.service")) < names.index(("start", TUNNEL))
+    assert commands[-1][:2] == ("systemctl", "is-active") and TUNNEL in commands[-1]
+    assert ("start", TUNNEL) not in [c[1:] for c in switch_commands(tunnel_was_active=False)]
+
+
+def test_rollback_script_starts_the_tunnel_last():
+    from pathlib import Path
+
+    from tools.deploy_skills_mcp import TUNNEL, rollback_script
+
+    script = rollback_script(Path("/g.conf"), Path("/p.conf"), Path("/b"))
+    lines = script.strip().splitlines()
+    assert lines[-1] == f"systemctl start {TUNNEL}"
+    assert lines.index("systemctl start tenazas-mcp.service") < len(lines) - 1
