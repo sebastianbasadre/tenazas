@@ -1,0 +1,84 @@
+"""#9 notes: quick capture from Telegram into an Obsidian vault on the NAS.
+
+ClawHub's Obsidian and Notion skills edit a vault or a cloud workspace. For a
+local-first assistant the vault on the NAS is the better home: plain Markdown,
+synced to phone and PC by Obsidian, readable by the RAG.
+
+- "anotá: …" / "nota: …"     → appended to Tenazas/Inbox/YYYY-MM-DD.md
+- "buscá en mis notas X"     → literal search across the vault, with file and line
+Vault: TENAZAS_OBSIDIAN_VAULT (default /home/tenazas/.openclaw/notes-vault).
+Expense notes ("anotá un gasto …") stay with the expense skill.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+
+from . import common
+
+SKILL = "skill:notes"
+MAX_NOTE = 4000
+MAX_HITS = 10
+
+_CAPTURE_RE = re.compile(r"^\s*(?:tenazas[,:]?\s*)?(?:anot[aá](?:me)?|nota|apunt[aá])\s*[:,-]?\s*(.+)$",
+                         re.I | re.S)
+_SEARCH_RE = re.compile(r"(?:busc[aá]\w*|encontr[aá]\w*|qu[eé]\s+anot[eé])\s+(?:en\s+)?(?:mis\s+)?"
+                        r"notas?\s+(?:sobre\s+|de\s+)?(.+?)\s*\??$", re.I)
+
+
+def vault() -> Path:
+    return Path(os.environ.get("TENAZAS_OBSIDIAN_VAULT", "/home/tenazas/.openclaw/notes-vault"))
+
+
+def capture(text: str, now: datetime | None = None) -> Path:
+    now = now or datetime.now()
+    inbox = vault() / "Tenazas" / "Inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    path = inbox / f"{now:%Y-%m-%d}.md"
+    if not path.exists():
+        path.write_text(f"# Inbox {now:%Y-%m-%d}\n\n", encoding="utf-8")
+    clean = text.strip()[:MAX_NOTE].replace("\r", "")
+    body = clean.replace("\n", "\n  ")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(f"- {now:%H:%M} {body}\n")
+    return path
+
+
+def search(term: str) -> list[tuple[str, int, str]]:
+    term_l = term.lower()
+    hits = []
+    root = vault()
+    if not root.exists():
+        return hits
+    for path in sorted(root.rglob("*.md")):
+        if ".obsidian" in path.parts or ".trash" in path.parts:
+            continue
+        try:
+            for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if term_l in line.lower():
+                    hits.append((str(path.relative_to(root)), n, line.strip()[:200]))
+                    if len(hits) >= MAX_HITS:
+                        return hits
+        except OSError:
+            continue
+    return hits
+
+
+def handle(skill_cat: str, query: str, skill: dict | None = None) -> dict:
+    if m := _SEARCH_RE.search(query):
+        term = m.group(1).strip(" \"'")
+        hits = search(term)
+        if not hits:
+            return common.result(SKILL, f"No encontré \"{term}\" en tus notas.")
+        lines = [f"En tus notas, \"{term}\":"] + [f"• {f}:{n} — {t}" for f, n, t in hits]
+        return common.result(SKILL, "\n".join(lines))
+    if m := _CAPTURE_RE.search(query):
+        try:
+            path = capture(m.group(1))
+        except OSError as exc:
+            return common.failure(SKILL, f"No pude escribir en el vault: {exc}", "vault_error")
+        return common.result(SKILL, f"Anotado en {path.relative_to(vault())}.")
+    return common.failure(SKILL, "Probá \"anotá: …\" o \"buscá en mis notas …\".", "unparsed")

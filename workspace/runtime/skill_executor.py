@@ -1077,6 +1077,28 @@ _SKILL_PARSERS = {
 }
 
 
+# ── Skills pack ─────────────────────────────────────────────────
+# Ten skills in workspace/runtime/skills_pack, registered under skill:<name>.
+# A pack import failure leaves every existing skill working.
+
+try:
+    try:
+        import skills_pack as _skills_pack
+    except ImportError:
+        from workspace.runtime import skills_pack as _skills_pack
+    for _cat, _fn in _skills_pack.HANDLERS.items():
+        _hname = "_pack_" + _cat.split(":", 1)[1].replace("-", "_")
+        SKILL_MAP[_cat] = {
+            "command": "",
+            "destructive": False,  # writes go through skills_pack.common.propose
+            "description": _skills_pack.DESCRIPTIONS[_cat],
+            "handler": _hname,
+        }
+        _SKILL_HANDLERS[_hname] = _fn
+except Exception as _pack_error:  # pragma: no cover - logged, never fatal
+    _log({"type": "skills_pack_import_error", "error": str(_pack_error)})
+
+
 # ── Main Execution Function ─────────────────────────────────────
 
 

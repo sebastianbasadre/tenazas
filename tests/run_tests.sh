@@ -104,6 +104,7 @@ run_suite "runtime_config"    "python3 $SCRIPT_DIR/test_runtime_config.py"
 run_suite "runtime_boundaries" "python3 $SCRIPT_DIR/test_runtime_boundaries.py"
 run_suite "new_agents"        "python3 $SCRIPT_DIR/test_new_agents.py"
 run_suite "secret_scan"       "python3 $SCRIPT_DIR/test_secret_scan.py"
+run_suite "skills_pack"       "python3 $SCRIPT_DIR/test_skills_pack.py"
 
 # Bash suites
 run_bash "ollama_check"       "bash $SCRIPT_DIR/test_ollama_check.sh"

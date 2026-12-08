@@ -1009,6 +1009,10 @@ Ubicacion: `state/workspace/skills/`
 | **model-trainer** | Pipeline automatizado de fine-tuning multitool (HomeLab SSH) | trainer_orchestrator.py, promote_model.py |
 | **weather** | Clima via Open-Meteo | Solo SKILL.md |
 
+### Skills pack (10 skills, `workspace/runtime/skills_pack/`)
+
+web-search, skill-guard, self-improve, github, knowledge-graph, google-workspace, summarize, documents, notes y browser. Se rutean en Tier 0 de `telegram_router.classify_intent` y se registran solos en `SKILL_MAP`. Toda escritura hacia afuera pasa por `approval_queue` y corre desde `skills_pack/approvals.py`. Antes de instalar cualquier skill de ClawHub: `python3 -m skills_pack.skill_guard <carpeta> --name owner/slug`. Detalle, variables y activación: `docs/skills-pack.md`.
+
 ### Multi-agent system (agent-dispatcher)
 5 agentes especializados, todos locales (Ollama):
 - **Reasoner** (qwen2.5:7b) — razonamiento y analisis

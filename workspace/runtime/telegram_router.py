@@ -421,6 +421,14 @@ INTERCEPTED_SKILLS = {
     "agent:job_search",
 }
 
+# Skills pack (workspace/runtime/skills_pack): ten deterministic skills.
+try:
+    from skills_pack import HANDLERS as _PACK_HANDLERS, classify as _pack_classify
+except Exception:  # keep the router alive if the pack fails to import
+    _PACK_HANDLERS, _pack_classify = {}, None
+PACK_SKILLS = set(_PACK_HANDLERS)
+INTERCEPTED_SKILLS |= PACK_SKILLS
+
 # Additional keyword patterns for email that the orchestrator might miss.
 # These serve as a safety net — if orchestrator says "chat" but we detect
 # email keywords, we override to skill:email.
@@ -512,6 +520,14 @@ def classify_intent(text: str) -> str:
         _log({"action": "classified", "category": "agent:finance",
               "text": text[:80], "tier": "finance_keywords"})
         return "agent:finance"
+
+    # Tier 0: skills pack keywords (the finetuned router does not know them)
+    if _pack_classify is not None:
+        pack_category = _pack_classify(text)
+        if pack_category:
+            _log({"action": "classified", "category": pack_category,
+                  "text": text[:80], "tier": "skills_pack_keywords"})
+            return pack_category
 
     # Tier 1: Use finetuned_router (Gemma 12B → finetuned v8 → keyword)
     try:
@@ -1197,6 +1213,21 @@ def poll_loop():
             time.sleep(5)
 
 
+
+def _run_pack_approval(token: str, entry: dict | None, chat_id) -> None:
+    """Run an approved skills-pack write and report the outcome to Telegram."""
+    if not entry or not str(entry.get("action_name", "")).startswith("pack:"):
+        return
+    try:
+        from skills_pack.approvals import run_approved
+        outcome = run_approved(entry)
+    except Exception as e:
+        outcome = f"Error ejecutando la acción aprobada: {e}"
+    _log({"action": "pack_approval_ran", "id": entry.get("id", ""),
+          "action_name": entry.get("action_name", "")})
+    if chat_id:
+        send_message(token, str(chat_id), outcome)
+
 def _handle_callback(token: str, callback_query: dict):
     """Handle an inline keyboard callback (approval_queue, exec approval, or feedback)."""
     data = callback_query.get("data", "")
@@ -1228,6 +1259,8 @@ def _handle_callback(token: str, callback_query: dict):
             result = aq_handle(callback_query)
             _log({"action": "aq_callback_processed", "result": result.get("action", "unknown"),
                   "id": result.get("id", "")})
+            _run_pack_approval(token, result.get("entry") if result.get("action") == "approved" else None,
+                               callback_query.get("message", {}).get("chat", {}).get("id", ""))
             return
         except Exception as e:
             _log({"action": "aq_callback_error", "error": str(e)})
@@ -1320,7 +1353,21 @@ def _process_update(token: str, update: dict, allowed: set):
 
     document = msg.get("document")
     if document:
-        if msg.get("caption", "").strip().lower().startswith("/documento"):
+        caption = msg.get("caption", "")
+        try:
+            from skills_pack.documents import wants_documents, handle_telegram_document
+        except Exception:
+            wants_documents = None
+        if wants_documents and wants_documents(caption) and not caption.strip().lower().startswith("/documento"):
+            send_typing(token, chat_id)
+            try:
+                response = handle_telegram_document(token, document, caption)
+            except Exception as e:
+                response = f"No pude procesar el documento: {e}"
+            send_message(token, chat_id, response)
+            _append_history(chat_id, "assistant", response)
+            return
+        if caption.strip().lower().startswith("/documento"):
             from assistant_commands import upload
             response = upload(token, document, chat_id)
         else:
@@ -1394,6 +1441,11 @@ def _process_update(token: str, update: dict, allowed: set):
             result = approve_by_text(target)
             if result:
                 response = f"Aprobado: {target} (ID: {result})"
+                try:
+                    from approval_queue import _load_queue, _find_entry
+                    _run_pack_approval(token, _find_entry(_load_queue(), result), chat_id)
+                except Exception as e:
+                    _log({"action": "pack_text_approval_error", "error": str(e)})
         except Exception:
             pass
         # Try improvement_candidates if not found in exec queue
@@ -1491,6 +1543,13 @@ def _process_update(token: str, update: dict, allowed: set):
     except Exception:
         pass
 
+    # Skills pack: remember corrections of the previous answer (self-improve)
+    try:
+        from skills_pack.self_improve import maybe_record_correction
+        maybe_record_correction(chat_id, text)
+    except Exception as e:
+        _log({"action": "self_improve_error", "error": str(e)})
+
     # Check self-evolve conversational follow-up before classifying
     if _check_self_evolve_followup(chat_id, text):
         _log({"action": "self_evolve_followup", "text": text[:80]})
@@ -1527,7 +1586,7 @@ def _process_update(token: str, update: dict, allowed: set):
         }
         composer_source = _source_map.get(category)
         result_count = None
-        if category == "agent:job_search":
+        if category == "agent:job_search" or category in PACK_SKILLS:
             composed = formatted_response
         if composer_source and raw_data:
             try:
@@ -1643,6 +1702,11 @@ def _process_update(token: str, update: dict, allowed: set):
 
     # Record assistant response in history
     _append_history(chat_id, "assistant", response)
+    try:
+        from skills_pack.self_improve import record_turn
+        record_turn(chat_id, category if intercept else "chat", text, response or "")
+    except Exception as e:
+        _log({"action": "self_improve_turn_error", "error": str(e)})
 
 
 # ── Test Mode ──────────────────────────────────────────────────────

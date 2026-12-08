@@ -223,6 +223,35 @@ services:
       - ./state/job-runner:/home/tenazas/job-state
     command: ["python3", "/home/tenazas/tools/observe_24x7.py", "--hours", "24"]
 
+  browser:
+    # Sandboxed headless browser for the browser skill. Off by default:
+    #   docker compose --profile browser up -d browser
+    # No volumes, no docker.sock, bridge network, port bound to loopback only.
+    image: mcr.microsoft.com/playwright/python:${PLAYWRIGHT_IMAGE_TAG:-v1.49.0-noble}
+    container_name: tenazas-browser
+    profiles: [browser]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    environment:
+      - BROWSER_SERVICE_TOKEN=${BROWSER_SERVICE_TOKEN:-}  # server.py refuses to start without it
+      - BROWSER_SERVICE_PORT=8930
+      - HOME=/tmp
+    ports:
+      - "127.0.0.1:8930:8930"
+    volumes:
+      - ./tools/browser_service/server.py:/srv/server.py:ro
+    # The image ships the playwright package and Chromium at the same version as its tag.
+    command: ["python3", "/srv/server.py"]
+    labels:
+      - com.centurylinklabs.watchtower.enable=false
+
 volumes:
   prometheus_data:
   grafana_data:

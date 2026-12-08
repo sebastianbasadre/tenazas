@@ -90,6 +90,10 @@ def services():
         definitions.append(
             Service("runtime_cycle", [py, str(BASE / "worker_supervisor.py")], interval=300)
         )
+    if enabled("ENABLE_SKILLS_PACK_WATCH", False):
+        definitions.append(
+            Service("skills_pack_watch", [py, str(BASE / "skills_pack" / "scheduled.py")], interval=900)
+        )
     if enabled("ENABLE_PORTFOLIO_RECONCILER_WATCH"):
         definitions.append(
             Service("portfolio_reconciler", [py, str(BASE / "portfolio_reconciler.py"), "--watch"])
