@@ -61,12 +61,14 @@ Health local del túnel: `127.0.0.1:8080`.
 
 ## Trampas conocidas
 
-- **Reiniciar o parar `tenazas-mcp` o `tenazas-oauth-proxy` apaga el túnel.**
-  `tenazas-tunnel` tiene `Requires=` sobre los dos: cuando uno para, el túnel para
-  con él (sale con 0, así que `Restart=on-failure` no lo levanta), y arrancarlos de
-  nuevo no lo arranca. Después de tocar esos servicios: `sudo systemctl start
-  tenazas-tunnel`. Pasó el 2026-12-08 con el instalador de skills, que ahora lo
-  vuelve a arrancar solo; el `rollback.sh` de esa release instalada en la VM no lo hace.
+- **Parar `tenazas-mcp` o `tenazas-oauth-proxy` apaga el túnel.**
+  `tenazas-tunnel` tiene `Requires=` sobre los dos: un `stop` de cualquiera para
+  también el túnel, y volver a arrancarlos no lo arranca (`Restart=` no aplica a una
+  parada que pidió systemd). Un `systemctl restart` reinicia el túnel junto con el
+  servicio, salvo que el túnel ya estuviera parado. Después de un `stop`/`start`:
+  `sudo systemctl start tenazas-tunnel`. Pasó el 2026-12-08 con el instalador de
+  skills, que ahora lo vuelve a arrancar solo; el `rollback.sh` de esa release
+  instalada en la VM no lo hace.
 
 - **El chat responde 429 o "error de túnel"**: lo primero es verificar que la
   VM esté encendida y que `tenazas-tunnel` esté activo.

@@ -498,23 +498,59 @@ def test_chatgpt_notes_are_readable_by_the_vault_sync(isolated):
 
 # ── deploy on 2026-12-08: the tunnel stayed down ───────────────────────────
 
-def test_switch_restarts_the_tunnel_that_the_gateway_stop_took_down():
+def test_switch_gate_never_includes_the_tunnel():
     from tools.deploy_skills_mcp import TUNNEL, switch_commands
 
-    commands = switch_commands(tunnel_was_active=True)
-    names = [c[1:] for c in commands]
-    assert names.index(("stop", "tenazas-mcp.service")) < names.index(("restart", "tenazas-oauth-proxy.service"))
-    assert names.index(("start", "tenazas-mcp.service")) < names.index(("start", TUNNEL))
-    assert commands[-1][:2] == ("systemctl", "is-active") and TUNNEL in commands[-1]
-    assert ("start", TUNNEL) not in [c[1:] for c in switch_commands(tunnel_was_active=False)]
+    commands = switch_commands()
+    assert [c[1:3] for c in commands[:3]] == [
+        ("stop", "tenazas-mcp.service"),
+        ("restart", "tenazas-oauth-proxy.service"),
+        ("start", "tenazas-mcp.service"),
+    ]
+    assert all(TUNNEL not in c for c in commands)
 
 
-def test_rollback_script_starts_the_tunnel_last():
+def test_restart_tunnel_starts_it_only_if_it_was_running_and_reports_failure():
+    from tools.deploy_skills_mcp import TUNNEL, restart_tunnel
+
+    calls = []
+
+    def runner(codes):
+        def run(args, check):
+            calls.append(tuple(args))
+            return SimpleNamespace(returncode=codes.pop(0))
+        return run
+
+    assert restart_tunnel(True, runner([0, 0])) == "active"
+    assert calls == [("systemctl", "start", TUNNEL), ("systemctl", "is-active", "--quiet", TUNNEL)]
+    calls.clear()
+    assert restart_tunnel(True, runner([1])).startswith("START FAILED")
+    assert restart_tunnel(True, runner([0, 3])).startswith("START FAILED")
+    calls.clear()
+    assert "left stopped" in restart_tunnel(False, runner([]))
+    assert calls == []
+
+
+def test_rollback_restores_the_tunnel_without_failing_on_it():
     from pathlib import Path
 
     from tools.deploy_skills_mcp import TUNNEL, rollback_script
 
-    script = rollback_script(Path("/g.conf"), Path("/p.conf"), Path("/b"))
+    script = rollback_script(Path("/g.conf"), Path("/p.conf"), Path("/b"), tunnel_was_active=True)
     lines = script.strip().splitlines()
-    assert lines[-1] == f"systemctl start {TUNNEL}"
-    assert lines.index("systemctl start tenazas-mcp.service") < len(lines) - 1
+    assert lines[-2] == "systemctl start tenazas-mcp.service"
+    assert lines[-1].startswith(f"systemctl start {TUNNEL} || ")
+    quiet = rollback_script(Path("/g.conf"), Path("/p.conf"), Path("/b"), tunnel_was_active=False)
+    assert TUNNEL not in quiet
+
+
+def test_install_measures_the_tunnel_before_the_switch():
+    import inspect
+
+    from tools import deploy_skills_mcp
+
+    source = inspect.getsource(deploy_skills_mcp.install)
+    measured = source.index("tunnel_was_active = subprocess.run(")
+    assert measured < source.index('run("systemd-analyze"')
+    assert measured < source.index("switch_commands()")
+    assert source.index("switch_commands()") < source.index("restart_tunnel(tunnel_was_active)")

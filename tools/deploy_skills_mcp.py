@@ -39,31 +39,47 @@ DROPIN = "zzz-skills.conf"  # sorts after zzz-applications.conf, so its ExecStar
 TUNNEL = "tenazas-tunnel.service"
 
 
-def switch_commands(tunnel_was_active):
-    """The systemctl calls that switch releases, in order.
+def switch_commands():
+    """The systemctl calls that switch releases, in order; any failure rolls back.
 
     The old proxy must never front add_note (it would not check write:notes),
-    so the gateway stops before the proxy restarts. tenazas-tunnel declares
-    Requires= on both services: stopping the gateway stops the tunnel too, and
-    starting them does not start it again (it exits 0, so Restart=on-failure
-    does not either). On 2026-12-08 that left ChatGPT without Tenazas until
-    the tunnel was started by hand; so it is started here when it was running.
+    so the gateway stops before the proxy restarts. The tunnel is not part of
+    this gate: see restart_tunnel.
     """
-    commands = [
+    return [
         ("systemctl", "stop", "tenazas-mcp.service"),
         ("systemctl", "restart", "tenazas-oauth-proxy.service"),
         ("systemctl", "start", "tenazas-mcp.service"),
+        ("systemctl", "is-active", "tenazas-mcp.service", "tenazas-oauth-proxy.service"),
     ]
-    active = ["tenazas-mcp.service", "tenazas-oauth-proxy.service"]
-    if tunnel_was_active:
-        commands.append(("systemctl", "start", TUNNEL))
-        active.append(TUNNEL)
-    commands.append(("systemctl", "is-active", *active))
-    return commands
 
 
-def rollback_script(gateway_dropin, proxy_dropin, backup):
-    # The tunnel is stopped with the gateway (Requires=); bring it back with it.
+def restart_tunnel(was_active, runner=subprocess.run):
+    """Start the tunnel again after the switch, if it was running before.
+
+    tenazas-tunnel declares Requires= on the gateway and the proxy, so the
+    switch's `stop tenazas-mcp` stops it too, and starting the services does
+    not start it (Restart= never applies to a stop systemd queued itself). On
+    2026-12-08 that left ChatGPT without Tenazas until it was started by hand.
+    A tunnel failure is reported, not rolled back: the new release is up, and
+    the old one would not bring the tunnel back either.
+    """
+    if not was_active:
+        return "not running before the install; left stopped"
+    started = runner(["systemctl", "start", TUNNEL], check=False).returncode == 0
+    if started and runner(["systemctl", "is-active", "--quiet", TUNNEL], check=False).returncode == 0:
+        return "active"
+    return "START FAILED: run `sudo systemctl start tenazas-tunnel` and check its journal"
+
+
+def rollback_script(gateway_dropin, proxy_dropin, backup, tunnel_was_active):
+    # Stopping the gateway stops the tunnel (Requires=); bring it back if it ran,
+    # without making a tunnel problem look like a failed rollback.
+    tunnel = (
+        f'systemctl start {TUNNEL} || echo "rollback done; start {TUNNEL} by hand" >&2\n'
+        if tunnel_was_active
+        else ""
+    )
     return f"""#!/bin/sh
 set -eu
 systemctl stop tenazas-mcp.service
@@ -72,8 +88,7 @@ mv {proxy_dropin} {backup}/disabled-proxy.conf
 systemctl daemon-reload
 systemctl restart tenazas-oauth-proxy.service
 systemctl start tenazas-mcp.service
-systemctl start {TUNNEL}
-"""
+{tunnel}"""
 
 
 def patch_between(before, after, name):
@@ -221,10 +236,15 @@ def install(bundle, expected):
         f"[Service]\nWorkingDirectory={proxy_new}\nEnvironment=PYTHONPATH={proxy_new}\n",
         0o644,
     )
-    new_file(backup / "rollback.sh", rollback_script(gateway_dropin, proxy_dropin, backup), 0o700)
+    # Measured before anything stops it: the switch below takes it down.
     tunnel_was_active = subprocess.run(
         ["systemctl", "is-active", "--quiet", TUNNEL], check=False
     ).returncode == 0
+    new_file(
+        backup / "rollback.sh",
+        rollback_script(gateway_dropin, proxy_dropin, backup, tunnel_was_active),
+        0o700,
+    )
     try:
         run("systemd-analyze", "verify", "tenazas-mcp.service", "tenazas-oauth-proxy.service")
     except Exception:
@@ -234,12 +254,17 @@ def install(bundle, expected):
         raise
     run("systemctl", "daemon-reload")
     try:
-        for command in switch_commands(tunnel_was_active):
+        for command in switch_commands():
             run(*command)
     except Exception:
         run("/bin/sh", str(backup / "rollback.sh"))
         raise
-    print(json.dumps({"status": "INSTALLED", "release": RELEASE, "write_scope_required": "write:notes"}))
+    tunnel = restart_tunnel(tunnel_was_active)
+    print(
+        json.dumps(
+            {"status": "INSTALLED", "release": RELEASE, "write_scope_required": "write:notes", "tunnel": tunnel}
+        )
+    )
 
 
 def main():

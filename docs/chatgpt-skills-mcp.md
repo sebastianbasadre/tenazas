@@ -87,13 +87,14 @@ En ChatGPT: "buscá en mis notas skills pack" tiene que encontrar la nota del
   y vuelve a la release anterior, con postulaciones intactas). La copia instalada el
   2026-12-08 no vuelve a arrancar el túnel: después correr `sudo systemctl start tenazas-tunnel`
   y confirmar con `systemctl is-active tenazas-mcp tenazas-oauth-proxy tenazas-tunnel`.
+- NAS: borrar la línea `tenazas-skills-mcp` de `authorized_keys`.
 
 ## Desplegado
 
 2026-12-08: NAS en `4d5ad5e` (runner probado dentro del contenedor), clave
 `tenazas-skills-mcp` en `authorized_keys`, VM con `skills-chatgpt-v1` instalada
 (bundle sha256 `0f73a684…`). El instalador de esa versión dejó `tenazas-tunnel`
-apagado al parar el gateway; se arrancó a mano y el instalador ya lo corrige.
-Pendiente al escribir esto: `write:notes` en Auth0, Refresh en ChatGPT y la prueba
-desde ChatGPT.
-- NAS: borrar la línea `tenazas-skills-mcp` de `authorized_keys`.
+apagado al parar el gateway; se arrancó a mano. El instalador actual lo vuelve a
+arrancar después del cambio y, si no puede, lo informa en su salida (`"tunnel"`)
+sin volver atrás la release. Pendiente al escribir esto: `write:notes` en Auth0,
+Refresh en ChatGPT y la prueba desde ChatGPT.
