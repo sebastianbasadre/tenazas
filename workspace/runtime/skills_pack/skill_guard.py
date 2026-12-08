@@ -149,8 +149,21 @@ def _iter_files(root: Path):
         yield root
         return
     for path in sorted(root.rglob("*")):
-        if path.is_file() and ".git" not in path.parts and "node_modules" not in path.parts:
+        if ".git" in path.parts or "node_modules" in path.parts:
+            continue
+        if path.is_symlink() or path.is_file():
             yield path
+
+
+_SECRET_VALUE_RE = re.compile(r"([=:]\s*)(['\"]?)[^\s'\",}]+")
+_LONG_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-+/]{24,}")
+
+
+def redact(line: str, rule: str) -> str:
+    """Excerpts go to Telegram: never show what a secret line assigns, nor long tokens."""
+    if rule == "secret-paths":
+        line = _SECRET_VALUE_RE.sub(r"\1\2[oculto]", line)
+    return _LONG_TOKEN_RE.sub("[oculto]", line)
 
 
 def scan(target: str | Path, owner_slug: str = "") -> Report:
@@ -164,6 +177,11 @@ def scan(target: str | Path, owner_slug: str = "") -> Report:
         report.notes.append("no tiene SKILL.md")
     for path in _iter_files(root):
         rel = str(path.relative_to(root)) if root.is_dir() else path.name
+        if path.is_symlink():
+            # Never followed: a link to openclaw.json or .env would print its secrets.
+            report.findings.append(Finding("symlink", "review", rel, 0, "",
+                                           "es un enlace simbólico (no se sigue ni se lee)"))
+            continue
         if path.suffix.lower() not in TEXT_SUFFIXES:
             report.findings.append(Finding("binary-file", "review", rel, 0, "",
                                            "trae un archivo binario o no legible"))
@@ -177,7 +195,7 @@ def scan(target: str | Path, owner_slug: str = "") -> Report:
             for rule, severity, pattern, why in RULES:
                 if pattern.search(line):
                     report.findings.append(Finding(rule, severity, rel, lineno,
-                                                   line.strip()[:160], why))
+                                                   redact(line.strip(), rule)[:160], why))
     if owner_slug:
         report.notes.extend(check_name(owner_slug))
     severities = {f.severity for f in report.findings}

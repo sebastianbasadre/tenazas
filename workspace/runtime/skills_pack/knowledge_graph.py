@@ -135,7 +135,7 @@ def seed_from_inventory(path: str | Path) -> int:
 
 
 _REMEMBER = r"^\s*(?:tenazas[,:]?\s*)?(?:record[aá]|acordate|anot[aá]\s+en\s+el\s+grafo)\s+que\s+"
-_TYPE_RE = re.compile(_REMEMBER + r"(.+?)\s+es\s+(?:un|una|el|la)\s+(.+?)\s*\.?$", re.I)
+_TYPE_RE = re.compile(_REMEMBER + r"(.+?)\s+es\s+(?:un|una)\s+(.+?)\s*\.?$", re.I)
 _REL_RE = re.compile(_REMEMBER + r"(.+?)\s+(" + "|".join(map(re.escape, RELATIONS)) +
                      r")\s+(?:el\s+|la\s+)?(.+?)\s*\.?$", re.I)
 _ASK_RE = re.compile(r"(?:qu[eé]\s+sab[eé]s\s+(?:de|del|sobre)|contame\s+(?:de|del|sobre)|"

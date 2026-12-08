@@ -232,6 +232,7 @@ services:
     profiles: [browser]
     restart: unless-stopped
     init: true
+    user: pwuser  # the image's non-root user
     read_only: true
     tmpfs:
       - /tmp
@@ -239,8 +240,9 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: 1g
+    pids_limit: 256
     environment:
-      - BROWSER_SERVICE_TOKEN=${BROWSER_SERVICE_TOKEN:-}  # server.py refuses to start without it
+      - BROWSER_SERVICE_TOKEN=${BROWSER_SERVICE_TOKEN:-}  # server.py refuses to start without a real one
       - BROWSER_SERVICE_PORT=8930
       - HOME=/tmp
     ports:

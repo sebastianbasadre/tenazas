@@ -285,6 +285,10 @@ def approve_by_text(text: str) -> str | None:
     for entry in queue:
         if entry["status"] != "pending":
             continue
+        # Skills-pack writes are approved only with their own button: a substring
+        # such as "navegador" could match a different pending proposal.
+        if entry.get("action_name", "").startswith("pack:"):
+            continue
         if (text_lower in entry.get("action_name", "").lower()
                 or text_lower in entry.get("target", "").lower()):
             entry["status"] = "approved"

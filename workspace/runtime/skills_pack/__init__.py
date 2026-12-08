@@ -56,6 +56,16 @@ DESCRIPTIONS = {
 _I = re.IGNORECASE
 _URL = r"https?://\S+"
 
+# Words that belong to existing skills. A pack route never takes a message that has them:
+# expenses (skill:expense), reminders, mail, job search, arr-monitor (series and movies).
+_EXPENSE = r"gast\w*|pagu[eé]|compr[eé]|\$\s*\d|\d+\s*(?:pesos|mangos|lucas|usd|d[oó]lares)"
+_REMINDER = (r"lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|ma[ñn]ana|hoy|pasado|"
+             r"vence\w*|vencimiento|turno|cumple\w*|pagar|llamar|a\s+las|\d{1,2}(?::\d{2})?\s*(?:hs?|am|pm)|"
+             r"el\s+\d{1,2}\b|\d{1,2}/\d{1,2}")
+_MAIL = r"mails?|correos?|emails?|inbox"
+_JOBS = r"trabajo|laburo|empleo|vacantes?"
+_MEDIA = r"series?|episodios?|cap[ií]tulos?|temporadas?|pel[ií]culas?|torrents?|anime"
+
 # Order matters: the first match wins. Specific skills before web-search.
 ROUTES: list[tuple[str, re.Pattern]] = [
     ("skill:self-improve", re.compile(r"\bqu[eé]\s+aprendiste\b|\btus\s+correcciones\b|"
@@ -64,22 +74,30 @@ ROUTES: list[tuple[str, re.Pattern]] = [
                                      r"\bskill[- ]guard\b", _I)),
     ("skill:notes", re.compile(r"(?:busc[aá]\w*|encontr[aá]\w*)\s+(?:en\s+)?mis\s+notas\b|"
                                r"^\s*(?:tenazas[,:]?\s*)?(?:anot[aá](?:me)?|nota|apunt[aá])\s*[:,-]?\s+"
-                               r"(?!.*\bgastos?\b)(?!en\s+el\s+grafo)", _I)),
+                               r"(?!.*\b(?:" + _EXPENSE + r")\b)(?!.*\bgastos?\b)(?!en\s+el\s+grafo)", _I)),
     ("skill:browser", re.compile(r"\bnavegador\b.*" + _URL + r"|" + _URL + r".*\bnavegador\b", _I | re.S)),
     ("skill:summarize", re.compile(r"\b(?:resum[ií]\w*|tl;?dr|de\s+qu[eé]\s+(?:trata|habla))\b.*" + _URL +
-                                   r"|^\s*" + _URL + r"\s*$|\b(?:noticias|titulares)\b", _I | re.S)),
+                                   r"|^\s*" + _URL + r"\s*$"
+                                   r"|^\s*(?:tenazas[,:]?\s*)?(?:las\s+)?(?:noticias|titulares)"
+                                   r"(?:\s+de\s+hoy|\s+del\s+d[ií]a)?\s*[?.!]?\s*$"
+                                   r"|\b(?:resumen|resum[ií]\w*)\s+(?:de\s+)?(?:las\s+)?noticias\b"
+                                   r"|\bqu[eé]\s+noticias\s+hay\b", _I | re.S)),
     ("skill:google-workspace", re.compile(r"\b(?:en\s+(?:mi\s+)?drive|google\s+drive)\b|"
-                                          r"(?:portafolio|cartera).{0,30}\b(?:planilla|sheet)", _I)),
+                                          r"(?:portafolio|portfolio|cartera).{0,30}\b(?:planilla|sheet)", _I)),
     # case-insensitive except "PR"/"PRs", so the Spanish word "pr" never matches
     ("skill:github", re.compile(r"(?i:\bgithub\b|\bel\s+ci\b|\bci\s+de\b|\bpull\s+requests?\b|"
-                                r"\b(?:cre[aá]|abr[ií])\w*\s+(?:un\s+)?issue\b|\bissues\b)|\bPRs?\b")),
-    ("skill:knowledge-graph", re.compile(r"^\s*(?:tenazas[,:]?\s*)?(?:record[aá]|acordate)\s+que\s+.+\s+"
-                                         r"(?:es\s+(?:un|una|el|la)|depende\s+de|est[aá]\s+en|pertenece\s+a|"
+                                r"\b(?:cre[aá]|abr[ií])\w*\s+(?:un\s+)?issue\b|"
+                                r"\b(?:los|mis)\s+issues\b|\bissues\s+(?:abiert[oa]s|pendientes|del\s+repo)\b)"
+                                r"|\bPRs?\b")),
+    ("skill:knowledge-graph", re.compile(r"^\s*(?:tenazas[,:]?\s*)?(?:record[aá]|acordate)\s+que\s+"
+                                         r"(?!.*\b(?:" + _REMINDER + r")\b)(?!.*\b(?:" + _EXPENSE + r")\b)"
+                                         r".+\s+(?:es\s+(?:un|una)|depende\s+de|est[aá]\s+en|pertenece\s+a|"
                                          r"usa|corre\s+en|se\s+conecta\s+a)\s+|"
-                                         r"\bqu[eé]\s+sab[eé]s\s+(?:de|del|sobre)\b|\bqu[eé]\s+depende\s+de\b", _I)),
+                                         r"\bqu[eé]\s+sab[eé]s\s+(?:de|del|sobre)\b(?!.*\b(?:" + _MAIL + r")\b)|"
+                                         r"\bqu[eé]\s+depende\s+de\b", _I)),
     ("skill:web-search", re.compile(r"^\s*(?:tenazas[,:]?\s*)?(?:busc[aá](?:me)?|buscar|google[aá]\w*|search|"
-                                    r"investig[aá])\b(?!.*\b(?:mails?|correos?|emails?|inbox|trabajo|"
-                                    r"laburo|empleo|vacantes?)\b)", _I)),
+                                    r"investig[aá])\b(?!.*\b(?:" + "|".join((_MAIL, _JOBS, _MEDIA, _EXPENSE)) +
+                                    r"|notas|recordatorios?)\b)", _I)),
 ]
 
 

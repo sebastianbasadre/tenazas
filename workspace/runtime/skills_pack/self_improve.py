@@ -130,11 +130,33 @@ def lesson_text(category: str, items: list[dict]) -> str:
             f"{LOOKBACK_DAYS} días. Antes de responder, revisá estos casos:\n{examples}")
 
 
+PROPOSED_FILE = "lessons_proposed.json"
+
+
+def _proposed_marks() -> dict:
+    try:
+        return json.loads((common.state_dir() / PROPOSED_FILE).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _mark_proposed(category: str, upto: float) -> None:
+    marks = _proposed_marks()
+    marks[category] = max(upto, marks.get(category, 0))
+    (common.state_dir() / PROPOSED_FILE).write_text(json.dumps(marks), encoding="utf-8")
+
+
 def propose_lessons() -> list[str]:
-    """Create one approval per skill corrected often enough. Returns texts."""
+    """Create one approval per skill corrected often enough. Returns texts.
+
+    Corrections already used in a proposal are not counted again, so the same
+    lesson is not proposed every week while they are inside the lookback window.
+    """
+    marks = _proposed_marks()
     grouped: dict[str, list[dict]] = defaultdict(list)
     for item in load_learnings():
-        grouped[item["category"]].append(item)
+        if item.get("ts", 0) > marks.get(item["category"], 0):
+            grouped[item["category"]].append(item)
     messages = []
     for category, items in sorted(grouped.items(), key=lambda kv: -len(kv[1])):
         if len(items) < MIN_REPEATS:
@@ -149,6 +171,7 @@ def propose_lessons() -> list[str]:
                              {"path": str(skill_md), "lesson": lesson},
                              f"Agregar lección a {skill_md.parent.name}/SKILL.md "
                              f"({len(items)} correcciones)", risk_level="low")
+        _mark_proposed(category, max(i.get("ts", 0) for i in items))
         messages.append(common.proposal_text(f"lección para {skill_md.parent.name}", aid))
     return messages
 

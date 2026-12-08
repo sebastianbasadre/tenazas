@@ -506,7 +506,10 @@ def classify_intent(text: str) -> str:
         r"\b(portafolio|portfolio|iol\b|invertironline|cedears?|mis\s+acciones"
         r"|cotizaci[oó]n|saldo|comprar\s+\d|vender\s+\d|invertido|inversiones"
         r"|mi\s+cartera|broker)\b", re.IGNORECASE)
-    if _IOL_QUICK_RE.search(text):
+    # "exportá el portafolio a la planilla" names the portfolio but is a Sheets export.
+    _pack_export = (_pack_classify is not None
+                    and _pack_classify(text) == "skill:google-workspace")
+    if _IOL_QUICK_RE.search(text) and not _pack_export:
         _log({"action": "classified", "category": "iol_broker",
               "text": text[:80], "tier": "iol_keywords"})
         return "iol_broker"
@@ -1440,12 +1443,8 @@ def _process_update(token: str, update: dict, allowed: set):
             from approval_queue import approve_by_text
             result = approve_by_text(target)
             if result:
+                # approve_by_text skips skills-pack proposals: those run only from their button.
                 response = f"Aprobado: {target} (ID: {result})"
-                try:
-                    from approval_queue import _load_queue, _find_entry
-                    _run_pack_approval(token, _find_entry(_load_queue(), result), chat_id)
-                except Exception as e:
-                    _log({"action": "pack_text_approval_error", "error": str(e)})
         except Exception:
             pass
         # Try improvement_candidates if not found in exec queue

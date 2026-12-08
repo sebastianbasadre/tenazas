@@ -9,8 +9,10 @@ HTTP with a shared token.
 
 - "abrí en el navegador https://…"  → text snapshot of the rendered page (read only)
 - "navegador: https://… | click \"Ingresar\" | fill \"Email\" \"x@y.com\""
-  → a proposal; the steps run only after approval, and only on domains listed
-    in TENAZAS_BROWSER_ACTION_DOMAINS.
+  → a proposal; the steps run only after approval, and only while the page is
+    on a domain listed in TENAZAS_BROWSER_ACTION_DOMAINS (the service checks it
+    before every step, so a click that leaves the domain stops the run).
+    Typed values never appear in the proposal text.
 """
 
 from __future__ import annotations
@@ -67,6 +69,20 @@ def parse_steps(text: str) -> tuple[str, list[dict]]:
     return url_match.group(0), steps
 
 
+def describe_steps(steps: list[dict]) -> str:
+    """Human-readable steps. Typed values are hidden: they may be passwords, and this
+    text is stored in the approval queue, its log and the Telegram message."""
+    out = []
+    for step in steps:
+        if "click" in step:
+            out.append(f'click "{step["click"]}"')
+        elif "fill" in step:
+            out.append(f'fill "{step["fill"][0]}" "•••"')
+        elif "wait_ms" in step:
+            out.append(f"wait {step['wait_ms']}")
+    return "; ".join(out)
+
+
 def snapshot(url: str) -> dict:
     base, headers = _service()
     status, body = common.http_json(f"{base}/snapshot", method="POST", headers=headers,
@@ -82,7 +98,8 @@ def run_steps(payload: dict) -> str:
         raise PermissionError("ese dominio no está en TENAZAS_BROWSER_ACTION_DOMAINS")
     base, headers = _service()
     status, body = common.http_json(f"{base}/act", method="POST", headers=headers,
-                                    body={"url": payload["url"], "steps": payload["steps"]}, timeout=120)
+                                    body={"url": payload["url"], "steps": payload["steps"],
+                                          "allowed_domains": sorted(action_domains())}, timeout=120)
     if status != 200 or not isinstance(body, dict):
         raise OSError(f"el navegador respondió {status}: {str(body)[:200]}")
     return f"Listo. La página quedó en: {body.get('title', '')}\n{body.get('text', '')[:1500]}"
@@ -99,11 +116,12 @@ def handle(skill_cat: str, query: str, skill: dict | None = None) -> dict:
             if not domain_allowed(url):
                 return common.failure(SKILL, "Para hacer clics o completar campos, el dominio tiene que "
                                              "estar en TENAZAS_BROWSER_ACTION_DOMAINS.", "domain_not_allowed")
-            described = "; ".join(f"{k} {v}" for s in steps for k, v in s.items())
+            described = describe_steps(steps)
             aid = common.propose("browser", "run_steps", {"url": url, "steps": steps},
-                                 f"Navegador en {urllib.parse.urlsplit(url).hostname}: {described[:150]}",
+                                 f"Navegador en {urllib.parse.urlsplit(url).hostname}: {described}",
                                  risk_level="high")
-            return common.result(SKILL, common.proposal_text(f"en {url}: {described[:200]}", aid))
+            # The approval message truncates its text; the full step list is shown here.
+            return common.result(SKILL, common.proposal_text(f"en {url}: {described}", aid))
         m = URL_RE.search(query)
         if not m:
             return common.failure(SKILL, "Pasame la URL que querés que abra.", "no_url")

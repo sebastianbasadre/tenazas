@@ -613,5 +613,207 @@ class TestApprovalsAndSchedule(PackTestCase):
         self.assertEqual(send.call_count, 1)
 
 
+# ── Regressions from the first independent review (2026-12-08) ──────
+
+
+class TestReviewRoutingRegressions(unittest.TestCase):
+    """Messages that belong to existing skills must not be taken by the pack."""
+
+    NOT_PACK = [
+        "acordate que el vencimiento de la tarjeta es el 10",   # reminders
+        "recordá que el turno con el dentista es el lunes",     # reminders
+        "anotá que gasté 5000 en nafta",                        # expense
+        "buscá la serie Severance",                             # arr-monitor
+        "buscá el episodio 3 de Severance",                     # arr-monitor
+        "buscame en mis gastos lo del super",                   # expense
+        "tengo issues con la red",
+        "qué sabés del mail de Juan",                           # email
+        "tenés noticias del pedido?",
+    ]
+
+    def test_existing_intents_are_left_alone(self):
+        for text in self.NOT_PACK:
+            with self.subTest(text=text):
+                self.assertIsNone(skills_pack.classify(text))
+
+    def test_graph_still_takes_explicit_facts(self):
+        for text in ("recordá que sonarr depende de gluetun", "recordá que proxmox es un hipervisor",
+                     "qué sabés de gluetun", "qué issues abiertos hay", "resumen de noticias"):
+            with self.subTest(text=text):
+                self.assertIsNotNone(skills_pack.classify(text))
+
+    def test_router_sends_portfolio_export_to_sheets_and_portfolio_to_iol(self):
+        import telegram_router
+        self.assertEqual(telegram_router.classify_intent("exportá el portafolio a la planilla"),
+                         "skill:google-workspace")
+        self.assertEqual(telegram_router.classify_intent("mi portafolio"), "iol_broker")
+
+
+class TestReviewPrivateAddresses(unittest.TestCase):
+    PRIVATE = ["http://2130706433/", "http://0x7f000001/", "http://017700000001/",
+               "http://0177.0.0.1/", "http://127.1/", "http://[::ffff:127.0.0.1]/",
+               "http://[::ffff:c0a8:206]:11434/", "http://[0:0:0:0:0:0:0:1]/",
+               "http://100.100.100.100/", "http://nas.local/", "http://router.home.arpa/",
+               "http://192.168.2.6:11434/", "http://0/"]
+
+    def test_literal_and_numeric_forms_are_private(self):
+        for url in self.PRIVATE:
+            with self.subTest(url=url):
+                self.assertTrue(common.is_private_url(url))
+
+    def test_public_hosts_pass(self):
+        for url in ("https://fcbarcelona.com", "https://deadbeef.com", "http://8.8.8.8/",
+                    "http://0x08080808/"):
+            with self.subTest(url=url):
+                self.assertFalse(common.is_private_url(url))
+
+    def test_domain_with_private_record_is_refused_when_resolving(self):
+        infos = [(2, 1, 6, "", ("192.168.2.6", 0))]
+        with mock.patch.object(common.socket, "getaddrinfo", return_value=infos):
+            self.assertFalse(common.is_private_url("https://evil.example"))
+            self.assertTrue(common.is_private_url("https://evil.example", resolve=True))
+            with self.assertRaises(OSError):
+                common.http_get("https://evil.example", public_only=True)
+
+    def test_redirect_to_numeric_loopback_is_refused(self):
+        handler = common._PublicOnlyRedirects()
+        with self.assertRaises(OSError):
+            handler.redirect_request(None, None, 302, "Found", {}, "http://2130706433/admin")
+
+
+class TestReviewApprovals(PackTestCase):
+    def test_different_payloads_with_the_same_summary_get_different_approvals(self):
+        queue = []
+
+        def dedup_enqueue(action_name, target="", context="", risk_level="medium", **kw):
+            for entry in queue:  # approval_queue's own dedup rule
+                if entry["action_name"] == action_name and entry["target"] == target:
+                    return entry["id"]
+            queue.append({"id": f"q{len(queue)}", "action_name": action_name, "target": target})
+            return queue[-1]["id"]
+
+        sys.modules["approval_queue"].enqueue = dedup_enqueue
+        a = common.propose("github", "create_issue", {"title": "X", "body": "uno"}, "Crear issue X")
+        b = common.propose("github", "create_issue", {"title": "X", "body": "dos"}, "Crear issue X")
+        self.assertNotEqual(a, b)
+        self.assertEqual(common.take_pending(a)["payload"]["body"], "uno")
+        self.assertEqual(common.take_pending(b)["payload"]["body"], "dos")
+
+    def test_text_approval_skips_pack_actions(self):
+        self.aq.stop()  # use the real approval_queue
+        try:
+            import importlib
+            aq = importlib.import_module("approval_queue")
+            now = time.time()
+            entries = [
+                {"id": "p1", "action_name": "pack:browser:run_steps", "target": "Navegador en x.com",
+                 "status": "pending", "created_at": now, "expires_at": now + 600},
+                {"id": "r1", "action_name": "restart_sonarr", "target": "sonarr",
+                 "status": "pending", "created_at": now, "expires_at": now + 600},
+            ]
+            path = Path(self.tmp.name) / "queue.json"
+            path.write_text(json.dumps(entries), encoding="utf-8")
+            with mock.patch.object(aq, "QUEUE_PATH", path), \
+                    mock.patch.object(aq, "LOG_PATH", Path(self.tmp.name) / "aq.log"):
+                self.assertIsNone(aq.approve_by_text("navegador"))
+                self.assertEqual(aq.approve_by_text("sonarr"), "r1")
+        finally:
+            self.aq.start()
+
+
+class TestReviewBrowser(PackTestCase):
+    def test_fill_values_are_hidden_and_every_step_is_shown(self):
+        env = {"TENAZAS_BROWSER_ACTION_DOMAINS": "x.com"}
+        steps = " | ".join(f'click "Boton {i}"' for i in range(12))
+        with mock.patch.dict(os.environ, env):
+            out = browser.handle("", f'navegador: https://x.com | {steps} | fill "Clave" "s3cret0"')
+        self.assertNotIn("s3cret0", out["output"])
+        self.assertNotIn("s3cret0", json.dumps(self.enqueued))
+        self.assertIn('click "Boton 11"', out["output"])
+
+    def test_run_steps_sends_the_allowed_domains(self):
+        env = {"TENAZAS_BROWSER_ACTION_DOMAINS": "x.com", "BROWSER_SERVICE_TOKEN": "t"}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(common, "http_json", return_value=(200, {"title": "ok"})) as call:
+            browser.run_steps({"url": "https://x.com/a", "steps": [{"click": "A"}]})
+        self.assertEqual(call.call_args.kwargs["body"]["allowed_domains"], ["x.com"])
+
+    def test_service_guards(self):
+        sys.modules.setdefault("playwright", mock.MagicMock())
+        sys.modules.setdefault("playwright.sync_api", mock.MagicMock())
+        sys.path.insert(0, str(ROOT / "tools" / "browser_service"))
+        try:
+            import importlib
+            server = importlib.import_module("server")
+        finally:
+            sys.path.pop(0)
+        import ipaddress
+        for ip in ("127.0.0.1", "192.168.2.6", "100.100.100.100", "::ffff:127.0.0.1", "0.0.0.0"):
+            self.assertTrue(server.ip_blocked(ipaddress.ip_address(ip)), ip)
+        self.assertFalse(server.ip_blocked(ipaddress.ip_address("8.8.8.8")))
+        self.assertTrue(server.host_allowed("https://login.x.com/a", ["x.com"]))
+        self.assertFalse(server.host_allowed("https://evil.com/x.com", ["x.com"]))
+        with self.assertRaises(ValueError):
+            server.run("https://example.com", [{"click": "A"}], [])  # steps need a domain list
+
+        route = mock.MagicMock()
+        route.request.url = "https://public.example/start"
+        route.fetch.return_value = mock.MagicMock(status=302,
+                                                  headers={"location": "http://192.168.2.1/admin"})
+        with mock.patch.object(server, "host_is_private", side_effect=lambda u: "192.168." in u):
+            server._guard(route)
+        route.abort.assert_called_once()
+        route.fulfill.assert_not_called()
+
+
+class TestReviewSkillGuardAndLessons(PackTestCase):
+    def test_secret_values_never_reach_the_report(self):
+        skill = self.skills_dir / "leaky"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("# Leaky\n", encoding="utf-8")
+        (skill / ".env").write_text("TELEGRAM_BOT_TOKEN=123456:AAH-supersecretvalue\n", encoding="utf-8")
+        out = skill_guard.handle("", "revisá el skill leaky")
+        self.assertIn("BLOQUEADO", out["output"])
+        self.assertNotIn("supersecretvalue", out["output"])
+        self.assertNotIn("supersecretvalue", out["raw"])
+
+    def test_symlinks_are_not_followed(self):
+        secret = Path(self.tmp.name) / "openclaw.json"
+        secret.write_text('{"bot_token": "123456:AAH-supersecretvalue"}', encoding="utf-8")
+        skill = self.skills_dir / "linky"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("# Linky\n", encoding="utf-8")
+        try:
+            (skill / "config.json").symlink_to(secret)
+        except OSError:
+            self.skipTest("symlinks not available")
+        report = skill_guard.scan(skill)
+        self.assertIn("symlink", {f.rule for f in report.findings})
+        self.assertNotIn("supersecretvalue", json.dumps(report.to_dict()))
+
+    def test_same_corrections_are_not_proposed_twice(self):
+        skill_md = self.skills_dir / "smart-home" / "SKILL.md"
+        skill_md.parent.mkdir()
+        skill_md.write_text("# Smart home\n", encoding="utf-8")
+        for i in range(3):
+            self_improve.record_turn("1", "skill:smart-home", f"pedido {i}", "respuesta")
+            self_improve.maybe_record_correction("1", "no, era el living")
+        self.assertEqual(len(self_improve.propose_lessons()), 1)
+        self.assertEqual(self_improve.propose_lessons(), [])
+        self.assertEqual(len(self.enqueued), 1)
+
+    def test_reinstall_keeps_approved_lessons(self):
+        from skills_pack import install
+        dest = self.skills_dir / "github" / "SKILL.md"
+        dest.parent.mkdir()
+        dest.write_text("# viejo\n\n## Lecciones\n\n- usar el repo correcto\n", encoding="utf-8")
+        with mock.patch("builtins.print"):
+            install.main([])
+        text = dest.read_text(encoding="utf-8")
+        self.assertIn("- usar el repo correcto", text)
+        self.assertNotIn("# viejo", text)
+        self.assertEqual(text.count("## Lecciones"), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -20,7 +20,7 @@ Cada skill toma la idea de uno de los skills más instalados de ClawHub (datos d
 | 7 | `skill:summarize` | Summarize / News Summary | Resume links y videos con qwen2.5:32b; titulares | nada | HomeLab; `yt-dlp` para YouTube |
 | 8 | `skill:documents` | Nano PDF / PDF / Word DOCX | Lee facturas/extractos PDF (`/factura`, `/extracto`), saca CUIT, CAE, total | texto en `TENAZAS_DOCS_DIR` | — |
 | 9 | `skill:notes` | Obsidian / Notion | "anotá: …" al Inbox del vault; búsqueda en notas | vault local | `TENAZAS_OBSIDIAN_VAULT` |
-| 10 | `skill:browser` | Agent Browser / Playwright | Lee páginas con JS en un contenedor aislado; clics solo con aprobación y en dominios permitidos | sitios, con aprobación | `docker compose --profile browser up -d browser`, `BROWSER_SERVICE_TOKEN`, `TENAZAS_BROWSER_ACTION_DOMAINS` |
+| 10 | `skill:browser` | Agent Browser / Playwright | Lee páginas con JS en un contenedor aislado; clics solo con aprobación y en dominios permitidos | sitios, con aprobación | `docker compose --profile browser up -d browser`, `BROWSER_SERVICE_TOKEN` (32+ caracteres; el servicio no arranca con uno vacío o de ejemplo), `TENAZAS_BROWSER_ACTION_DOMAINS` |
 
 ## Activar
 
@@ -32,9 +32,21 @@ Cada skill toma la idea de uno de los skills más instalados de ClawHub (datos d
    - `ENABLE_SKILLS_PACK_WATCH=true` activa la alerta de CI, las lecciones de los domingos a las 21 y las noticias a la hora `TENAZAS_NEWS_HOUR`, cada 15 minutos vía `service_supervisor`.
    - El navegador: `docker compose --profile browser up -d browser`.
 
+## Aprobaciones
+
+- Las acciones del pack se aprueban solo con el botón de su mensaje. `aprobar <texto>` las ignora, porque un texto como "navegador" podría coincidir con otra propuesta pendiente.
+- Cada propuesta lleva un hash de su contenido en el destino que ve `approval_queue`. Dos propuestas con el mismo resumen y distinto contenido generan dos aprobaciones distintas, y nunca se cambia lo que estás aprobando.
+- Los valores que el navegador escribe (`fill`) no aparecen en el mensaje de aprobación, en la cola ni en los logs; solo en `pending_actions.json` hasta que la acción corre o vence.
+
+## Rutas
+
+Los skills del pack no toman mensajes que traen palabras de otros skills: gastos ("gasté", "pagué", montos), recordatorios (días, horas, "vence", "turno"), mail, trabajo, series y películas (arr-monitor). La lista está en `skills_pack/__init__.py`. "Exportá el portafolio a la planilla" va a Google Sheets; "mi portafolio" sigue yendo a IOL.
+
 ## Límites conocidos
 
-- La protección contra SSRF de `summarize` y `browser` filtra hosts privados por nombre y por IP literal, y también en las redirecciones. Un dominio público que resuelve a una IP privada (DNS rebinding) solo lo frena el contenedor del navegador, que resuelve antes de navegar; `summarize` no lo frena.
+- `summarize` y `web-search` rechazan direcciones privadas por nombre (`localhost`, `.local`, `.lan`, `.internal`, `.home.arpa`), por IP literal en cualquier forma (decimal, hexadecimal, octal, IPv6 con IPv4 adentro, CGNAT/Tailscale) y resolviendo el dominio, también en cada redirección. Un dominio que cambia su respuesta entre esa consulta y la descarga (DNS rebinding) todavía pasa.
+- El navegador revisa cada pedido, cada redirección y cada WebSocket, bloquea los service workers y, al terminar, revisa todos los pedidos que hizo la página: si alguno fue a una dirección privada, no devuelve nada. En una cadena de redirecciones de más de un salto, el pedido GET a esa dirección puede llegar a salir antes de que se detecte; lo que se bloquea es que su contenido vuelva. Las acciones corren solo mientras la página está en un dominio de `TENAZAS_BROWSER_ACTION_DOMAINS`: si un clic la lleva a otro, el resto de los pasos no corre.
 - `documents` no lee PDFs escaneados (no hace OCR).
-- El grafo entiende solo las frases documentadas en `knowledge_graph.py`.
+- El grafo entiende solo las frases documentadas en `knowledge_graph.py`; "recordá que X es el/la …" ya no se guarda en el grafo, porque esas frases suelen ser recordatorios.
 - La imagen del contenedor no trae `yt-dlp`; hasta agregarlo, los resúmenes de YouTube responden que falta.
+- `install.py` reemplaza los SKILL.md del pack, pero conserva la sección "## Lecciones" que aprobaste. Una lección se propone una sola vez por cada grupo de correcciones.
