@@ -830,8 +830,8 @@ def _load_browser_server():
         sys.path.pop(0)
 
 
-class TestReviewEgressProxy(unittest.TestCase):
-    """The browser's egress proxy: one lookup, checked, and a connection to that address."""
+class _EgressProxyCase(unittest.TestCase):
+    """Helpers for the egress proxy tests (no tests of its own)."""
 
     def setUp(self):
         self.server = _load_browser_server()
@@ -851,6 +851,10 @@ class TestReviewEgressProxy(unittest.TestCase):
                     break
                 chunks.append(data)
         return b"".join(chunks)
+
+
+class TestReviewEgressProxy(_EgressProxyCase):
+    """The browser's egress proxy: one lookup, checked, and a connection to that address."""
 
     def test_private_targets_are_refused_and_recorded(self):
         with self.server.EgressProxy() as proxy:
@@ -973,7 +977,7 @@ class TestReviewThirdRound(PackTestCase):
         self.assertTrue(server.ip_blocked(ipaddress.ip_address("fec0::1")))
 
 
-class TestReviewProxyThirdRound(TestReviewEgressProxy):
+class TestReviewProxyThirdRound(_EgressProxyCase):
     def test_unresolvable_names_are_not_counted_as_private(self):
         import socket as s
         with mock.patch.object(self.server.socket, "getaddrinfo", side_effect=s.gaierror("nx")), \
@@ -1099,7 +1103,7 @@ class TestReviewFourthRound(PackTestCase):
         self.assertNotIn("hunter2", self_improve._turn_path().read_text(encoding="utf-8"))
 
 
-class TestReviewProxyFourthRound(TestReviewEgressProxy):
+class TestReviewProxyFourthRound(_EgressProxyCase):
     def test_a_failing_address_falls_back_to_the_next(self):
         import socket as s
         import threading
@@ -1182,7 +1186,7 @@ class TestReviewFifthRound(PackTestCase):
                 self.assertNotIn("hunter2", browser.redact_typed_values(msg))
 
 
-class TestReviewProxyFifthRound(TestReviewEgressProxy):
+class TestReviewProxyFifthRound(_EgressProxyCase):
     def test_one_way_relay_returns_when_the_client_speaks(self):
         import socket as s
         import threading
@@ -1221,6 +1225,29 @@ class TestReviewProxyFifthRound(TestReviewEgressProxy):
         upstream.close()
         self.assertEqual(tail, b"")
         self.assertLess(elapsed, 3)  # not held until the upstream lets go
+
+
+# ── Regressions from the sixth independent review (2026-12-08) ───────
+
+
+class TestReviewSixthRound(unittest.TestCase):
+    def test_misspelled_typing_verbs_are_redacted(self):
+        for verb in ("completar", "escribir", "tipear", "ingresá", "poné", "Completar el campo"):
+            msg = f'navegador: https://bank.com | {verb} "Clave" "hunter2"'
+            with self.subTest(verb=verb):
+                self.assertNotIn("hunter2", browser.redact_typed_values(msg))
+
+    def test_harmless_pipes_are_kept(self):
+        for msg in ("mirá https://x.com | qué opinás",
+                    'navegador: https://x.com | click "Ingresar" | wait 2000',
+                    "https://x.com | ok"):
+            with self.subTest(msg=msg):
+                self.assertEqual(browser.redact_typed_values(msg), msg)
+
+    def test_curly_apostrophe_stays_a_letter(self):
+        url, steps = browser.parse_steps("navegador: https://x.com | completá Apellido O\u2019Brien")
+        self.assertEqual(steps, [{"fill": ["Apellido", "O\u2019Brien"]}])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

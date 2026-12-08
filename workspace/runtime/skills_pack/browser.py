@@ -50,8 +50,8 @@ def domain_allowed(url: str) -> bool:
 CLICK_VERBS = {"click", "clic", "clickeá", "hacé_clic"}
 FILL_VERBS = {"fill", "completá", "escribí"}
 WAIT_VERBS = {"wait", "esperá"}
-_SMART_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u201e": '"', "\u00ab": '"', "\u00bb": '"',
-                               "\u2018": "'", "\u2019": "'", "\u201a": "'"})
+# Only double quotes: a curly apostrophe (O’Brien) stays a letter, not an open quote.
+_SMART_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u201e": '"', "\u00ab": '"', "\u00bb": '"'})
 
 
 def normalize_command(text: str) -> str:
@@ -104,24 +104,43 @@ def _segment_verb(segment: str) -> str:
     return tokens[0].lower() if tokens else ""
 
 
-def redact_typed_values(text: str) -> str:
-    """Hide what a browser step command types, for logs, history and memory.
+def _harmless_segment(segment: str) -> bool:
+    """A segment that cannot carry a typed value: empty, a valid click or wait
+    step, or at most two words none of which is a typing verb."""
+    segment = normalize_command(segment).strip()
+    if not segment:
+        return True
+    try:
+        tokens = shlex.split(segment)
+    except ValueError:
+        return False
+    verb = tokens[0].lower() if tokens else ""
+    if verb in _REDACT_VERBS:
+        return False
+    if (verb in CLICK_VERBS and len(tokens) == 2) or (verb in WAIT_VERBS and len(tokens) == 2):
+        return True
+    return len(tokens) <= 2
 
-    A message whose part before the first "|" has a URL and whose later parts
-    include a fill step keeps only that first part: everything after it is
-    replaced, so a value never leaks partly (quotes, escaped quotes or a "|"
-    inside the value). Any other message comes back unchanged: "escribí un
-    poema" is not a step command. It does not depend on the word "navegador",
-    so a log line cut short still gets redacted.
+
+def redact_typed_values(text: str) -> str:
+    """Hide what a browser step command may type, for logs, history and memory.
+
+    When the part before the first "|" has a URL, every later segment must be
+    harmless (_harmless_segment); otherwise only that first part is kept and
+    the rest is replaced whole. That covers fill steps, typing verbs the parser
+    does not know ("completar", "poné"), values with quotes or a "|" inside,
+    and lines cut short. Hiding too much costs nothing: the skill itself gets
+    the real text. A message without a URL before a "|", such as "escribí un
+    poema", comes back unchanged.
     """
     if not isinstance(text, str) or "|" not in text:
         return text
     head, _, tail = text.partition("|")
     if not URL_RE.search(head):
         return text
-    if not any(_segment_verb(part) in _REDACT_VERBS for part in tail.split("|")):
+    if all(_harmless_segment(part) for part in tail.split("|")):
         return text
-    return f"{head.rstrip()} | [pasos ocultos: incluyen valores escritos]"
+    return f"{head.rstrip()} | [pasos ocultos: pueden incluir valores escritos]"
 
 
 def describe_steps(steps: list[dict]) -> str:
