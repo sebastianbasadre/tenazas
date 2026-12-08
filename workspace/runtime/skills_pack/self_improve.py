@@ -24,6 +24,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import common
+from .browser import redact_typed_values
 
 SKILL = "skill:self-improve"
 MIN_REPEATS = 3
@@ -66,7 +67,6 @@ def is_correction(text: str) -> bool:
 
 def record_turn(chat_id: str, category: str, user_text: str, reply: str) -> None:
     """Called by the router after Tenazas answers."""
-    from .browser import redact_typed_values
     data = {"chat_id": str(chat_id), "category": category,
             "user_text": redact_typed_values(user_text)[:300],
             "reply": reply[:600], "ts": time.time()}
@@ -91,7 +91,7 @@ def maybe_record_correction(chat_id: str, text: str) -> bool:
     if not turn:
         return False
     entry = {"ts": time.time(), "category": turn["category"], "asked": turn["user_text"],
-             "answered": turn["reply"], "correction": text[:500]}
+             "answered": turn["reply"], "correction": redact_typed_values(text)[:500]}
     with open(_learnings_path(), "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     common.log({"event": "correction_recorded", "category": turn["category"]})

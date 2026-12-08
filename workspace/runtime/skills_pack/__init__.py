@@ -4,6 +4,7 @@ rebuilt for Tenazas (local-first, deterministic routing, writes behind approval)
 Wiring:
 - ``classify(text)`` is Tier 0 in telegram_router.classify_intent, after the
   job-search / IOL / finance keyword tiers and before the finetuned router.
+  Browser step commands and portfolio exports are checked before those tiers.
 - ``HANDLERS`` are registered in skill_executor.SKILL_MAP under ``skill:<name>``.
 - ``approvals.run_approved(entry)`` runs a write after the owner approves it.
 

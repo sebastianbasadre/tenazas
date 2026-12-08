@@ -4,7 +4,7 @@ Código: `workspace/runtime/skills_pack/`. Tests: `tests/test_skills_pack.py`.
 
 Cada skill toma la idea de uno de los skills más instalados de ClawHub (datos de BetterClaw, que los saca de la API de ClawHub, al 25/11/2026) y la rehace con las reglas de Tenazas:
 
-- **Ruteo determinístico.** El router los atrapa por palabras clave (Tier 0 de `classify_intent`, después de búsqueda de trabajo, IOL y finanzas) y nunca pasan por el LLM para decidir.
+- **Ruteo determinístico.** El router los atrapa por palabras clave (Tier 0 de `classify_intent`, después de búsqueda de trabajo, IOL y finanzas, salvo el navegador y la exportación a Sheets, que van antes) y nunca pasan por el LLM para decidir.
 - **Local primero.** Nada se manda a modelos en la nube; los resúmenes usan el Ollama del HomeLab.
 - **Toda escritura hacia afuera pasa por aprobación.** El skill llama a `common.propose()`: guarda la acción, `approval_queue` manda el botón y la acción corre solo desde `approvals.run_approved()` cuando la aprobás, una sola vez.
 - **Su salida no pasa por el humanizador**, para que URLs, montos e IDs de aprobación lleguen tal cual.
@@ -36,11 +36,11 @@ Cada skill toma la idea de uno de los skills más instalados de ClawHub (datos d
 
 - Las acciones del pack se aprueban solo con el botón de su mensaje. `aprobar <texto>` las ignora, porque un texto como "navegador" podría coincidir con otra propuesta pendiente.
 - Cada propuesta lleva un hash de su contenido en el destino que ve `approval_queue`. Dos propuestas con el mismo resumen y distinto contenido generan dos aprobaciones distintas, y nunca se cambia lo que estás aprobando.
-- Los valores que el navegador escribe (`fill`) se ocultan en el mensaje de aprobación, la cola, los logs del router (`telegram_router.log`, `router_decisions.jsonl`, `skill_runs.jsonl`), el historial de conversación, la memoria corta (`user_memory`), el feedback de skills y el registro de correcciones. Quedan solo en `pending_actions.json` hasta que la acción corre o vence, y en tu propio mensaje en el chat de Telegram. El ocultado se aplica solo a comandos del navegador con pasos (`navegador: URL | …`); cualquier otro mensaje, como "escribí un poema", se guarda tal cual.
+- Los valores que el navegador escribe (`fill`) se ocultan en el mensaje de aprobación, la cola, los logs del router (`telegram_router.log`, `router_decisions.jsonl`, `skill_runs.jsonl`), el historial de conversación, la memoria corta (`user_memory`), el feedback de skills y el registro de correcciones. Quedan solo en `pending_actions.json` hasta que la acción corre o vence, y en tu propio mensaje en el chat de Telegram. Cuando un comando con pasos (`URL | …`) incluye un `fill`, se guarda solo la parte hasta la URL y el resto se reemplaza entero, para que nunca se filtre un pedazo del valor. Cualquier otro mensaje, como "escribí un poema", se guarda tal cual.
 
 ## Rutas
 
-Los skills del pack no toman mensajes que traen palabras de otros skills: gastos ("gasté", "pagué", montos), recordatorios (días, horas, "vence", "turno"), mail, trabajo, series y películas (arr-monitor). La lista está en `skills_pack/__init__.py`. "Exportá el portafolio a la planilla" va a Google Sheets; "mi portafolio" sigue yendo a IOL.
+Los skills del pack no toman mensajes que traen palabras de otros skills: gastos ("gasté", "pagué", montos), recordatorios (días, horas, "vence", "turno"), mail, trabajo, series y películas (arr-monitor). La lista está en `skills_pack/__init__.py`. Los comandos del navegador y la exportación del portafolio a Sheets se reconocen antes que búsqueda de trabajo, IOL y finanzas, porque pueden nombrar palabras de esos skills ("broker", "portafolio"). "Exportá el portafolio a la planilla" va a Google Sheets; "mi portafolio" sigue yendo a IOL.
 
 ## Límites conocidos
 

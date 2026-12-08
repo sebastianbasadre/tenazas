@@ -99,17 +99,23 @@ def host_allowed(url: str, domains: list[str]) -> bool:
 
 
 def _relay(client: socket.socket, upstream: socket.socket, *, both_ways: bool) -> None:
-    """Copy bytes until a side closes or IDLE_SECONDS pass. both_ways=False copies
-    only upstream → client (plain HTTP: the request was already sent whole)."""
+    """Copy bytes until a side closes or IDLE_SECONDS pass.
+
+    both_ways=False (plain HTTP, the request already sent whole) copies only
+    upstream → client, and stops as soon as the client sends anything: that is
+    a next request on a reused connection, which must not go to this upstream
+    nor wait behind it. The client then retries on a new connection.
+    """
     with selectors.DefaultSelector() as sel:  # epoll on Linux: no 1024-descriptor limit
         sel.register(upstream, selectors.EVENT_READ, client)
-        if both_ways:
-            sel.register(client, selectors.EVENT_READ, upstream)
+        sel.register(client, selectors.EVENT_READ, upstream if both_ways else None)
         while True:
             events = sel.select(IDLE_SECONDS)
             if not events:
                 return
             for key, _ in events:
+                if key.data is None:  # client spoke on a one-way relay
+                    return
                 data = key.fileobj.recv(65_536)
                 if not data:
                     return
@@ -180,14 +186,16 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
             return client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
         upstream = None
         for family, address in addresses:  # only addresses that were checked; no new lookup
+            candidate = None
             try:
-                upstream = socket.socket(family, socket.SOCK_STREAM)
-                upstream.settimeout(IDLE_SECONDS)
-                upstream.connect(address)
+                candidate = socket.socket(family, socket.SOCK_STREAM)
+                candidate.settimeout(IDLE_SECONDS)
+                candidate.connect(address)
+                upstream = candidate
                 break
             except OSError:
-                upstream.close()
-                upstream = None
+                if candidate is not None:
+                    candidate.close()
         if upstream is None:
             return client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
         with upstream:

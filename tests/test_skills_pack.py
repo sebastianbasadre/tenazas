@@ -1037,5 +1037,106 @@ class TestReviewProxyThirdRound(TestReviewEgressProxy):
             b"POST http://a.example:8080/f HTTP/1.1\r\nContent-Length: 10", b"12345")
         self.assertEqual((host, port, left), ("a.example", 8080, 5))
 
+
+# ── Regressions from the fourth independent review (2026-12-08) ──────
+
+
+class TestReviewFourthRound(PackTestCase):
+    SECRET = "hunter2"
+
+    def test_any_fill_hides_every_step_after_the_url(self):
+        for msg in ('navegador: https://bank.com | fill "Clave" "ab|cd"',
+                    'navegador: https://bank.com | "fill" "Clave" "hunter2"',
+                    'navegador: https://bank.com | fill Clave=hunter2',
+                    'navegador: https://bank.com | fill "hunter2"',
+                    'navegador: https://bank.com | click "Entrar" | escribí "Clave" "hunter2"'):
+            with self.subTest(msg=msg):
+                out = browser.redact_typed_values(msg)
+                self.assertNotIn("hunter2", out)
+                self.assertNotIn("cd", out.split("|", 1)[1])
+                self.assertTrue(out.startswith("navegador: https://bank.com"))
+
+    def test_redaction_does_not_need_the_word_navegador(self):
+        cut = ('https://bank.com/' + "x" * 30 + ' | fill "Clave" "hunter2" | click "navegador"')[:80]
+        self.assertNotIn("hunter2", browser.redact_typed_values(cut))
+
+    def test_click_only_commands_are_kept(self):
+        msg = 'navegador: https://x.com | click "Ingresar"'
+        self.assertEqual(browser.redact_typed_values(msg), msg)
+
+    def test_a_correction_that_types_a_value_is_stored_redacted(self):
+        self_improve.record_turn("1", "skill:browser", "abrí https://bank.com en el navegador", "ok")
+        self.assertTrue(self_improve.maybe_record_correction(
+            "1", 'no, navegador: https://bank.com | fill "Clave" "hunter2"'))
+        stored = self_improve._learnings_path().read_text(encoding="utf-8")
+        self.assertNotIn("hunter2", stored)
+
+    def test_browser_commands_win_over_the_broker_keyword(self):
+        import telegram_router
+        text = 'navegador: https://broker.example.com | fill "Clave" "hunter2"'
+        self.assertEqual(telegram_router.classify_intent(text), "skill:browser")
+
+    def test_router_intercept_path_stores_only_redacted_text(self):
+        import telegram_router
+        sinks = {name: mock.MagicMock() for name in ("obs", "user_memory", "skill_feedback")}
+        sinks["user_memory"].is_worth_remembering.return_value = True
+        sinks["skill_feedback"].send_with_feedback.return_value = None
+        text = 'navegador: https://x.com | fill "Clave" "hunter2"'
+        update = {"message": {"chat": {"id": 42}, "text": text}}
+        with mock.patch.dict(sys.modules, sinks), \
+                mock.patch.object(telegram_router, "tg_request", return_value={"ok": True}), \
+                mock.patch.object(telegram_router, "execute_intercepted_skill",
+                                  return_value=("Propuesta lista", "")) as run, \
+                mock.patch.object(telegram_router.log, "info") as info:
+            telegram_router._process_update("t", update, {"42"})
+        run.assert_called_once()
+        self.assertIn("hunter2", run.call_args.args[0])  # the skill itself gets the real value
+        for name, sink in sinks.items():
+            self.assertTrue(sink.method_calls, name)
+            self.assertNotIn("hunter2", repr(sink.method_calls), name)
+        self.assertNotIn("hunter2", repr(info.call_args_list))
+        self.assertNotIn("hunter2", repr(telegram_router._get_history("42")))
+        self.assertNotIn("hunter2", self_improve._turn_path().read_text(encoding="utf-8"))
+
+
+class TestReviewProxyFourthRound(TestReviewEgressProxy):
+    def test_a_failing_address_falls_back_to_the_next(self):
+        import socket as s
+        import threading
+        upstream = s.socket()
+        upstream.bind(("127.0.0.1", 0))
+        upstream.listen(1)
+        port = upstream.getsockname()[1]
+
+        def serve():
+            conn, _ = upstream.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+        threading.Thread(target=serve, daemon=True).start()
+        real_socket = s.socket
+        made = []
+
+        def flaky_socket(family=s.AF_INET, *a, **kw):
+            made.append(family)
+            if family == s.AF_INET6:
+                raise OSError("IPv6 disabled")
+            return real_socket(family, *a, **kw)
+
+        infos = [(s.AF_INET6, 1, 6, "", ("2001:db8::1", port, 0, 0)), (s.AF_INET, 1, 6, "", ("127.0.0.1", port))]
+        real_blocked = self.server.ip_blocked
+        with mock.patch.object(self.server.socket, "getaddrinfo", return_value=infos), \
+                mock.patch.object(self.server, "ip_blocked",
+                                  side_effect=lambda ip: str(ip) not in ("127.0.0.1", "2001:db8::1")
+                                  and real_blocked(ip)), \
+                self.server.EgressProxy() as proxy, \
+                mock.patch.object(self.server.socket, "socket", side_effect=flaky_socket):
+            # socket() is replaced after the proxy is listening; contexts enter in order.
+            out = self._ask(proxy, f"GET http://two.example:{port}/ HTTP/1.1\r\n\r\n".encode())
+        upstream.close()
+        self.assertTrue(out.endswith(b"ok"))
+        self.assertIn(s.AF_INET6, made)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

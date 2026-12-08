@@ -69,38 +69,32 @@ def parse_steps(text: str) -> tuple[str, list[dict]]:
     return url_match.group(0), steps
 
 
-_FILL_VERBS = ("fill", "completá", "escribí")
+_FILL_VERBS = {"fill", "completá", "completa", "escribí", "escribi"}
 
 
-def is_step_command(text: str) -> bool:
-    """A browser step command: "navegador: URL | paso | paso"."""
-    head = (text or "").split("|", 1)[0]
-    return "|" in (text or "") and bool(URL_RE.search(head)) and "navegador" in text.lower()
+def _segment_verb(segment: str) -> str:
+    words = segment.strip().split(None, 1)
+    return words[0].strip("\"'").lower() if words else ""
 
 
 def redact_typed_values(text: str) -> str:
-    """Hide the value of every fill step of a browser step command.
+    """Hide what a browser step command types, for logs, history and memory.
 
-    Any other message comes back unchanged: "escribí un poema" is not a step.
-    A fill segment that does not parse is hidden whole, so a value with
-    escaped quotes never leaks partly.
+    A message whose part before the first "|" has a URL and whose later parts
+    include a fill step keeps only that first part: everything after it is
+    replaced, so a value never leaks partly (quotes, escaped quotes or a "|"
+    inside the value). Any other message comes back unchanged: "escribí un
+    poema" is not a step command. It does not depend on the word "navegador",
+    so a log line cut short still gets redacted.
     """
-    if not isinstance(text, str) or not is_step_command(text):
+    if not isinstance(text, str) or "|" not in text:
         return text
-    parts = text.split("|")
-    out = [parts[0]]
-    for part in parts[1:]:
-        words = part.strip().split(None, 1)
-        if not words or words[0].lower() not in _FILL_VERBS:
-            out.append(part)
-            continue
-        try:
-            tokens = shlex.split(part)
-            label = tokens[1] if len(tokens) >= 2 else "?"
-        except ValueError:
-            label = "?"
-        out.append(f' {words[0]} "{label}" "•••" ')
-    return "|".join(out)
+    head, _, tail = text.partition("|")
+    if not URL_RE.search(head):
+        return text
+    if not any(_segment_verb(part) in _FILL_VERBS for part in tail.split("|")):
+        return text
+    return f"{head.rstrip()} | [pasos ocultos: incluyen valores escritos]"
 
 
 def describe_steps(steps: list[dict]) -> str:

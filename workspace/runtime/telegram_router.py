@@ -504,6 +504,15 @@ def classify_intent(text: str) -> str:
     """
     sys.path.insert(0, str(RUNTIME_DIR)) if str(RUNTIME_DIR) not in sys.path else None
 
+    # Tier 0: skills that name words of the tiers below ("broker", "portafolio"):
+    # a browser step command or a portfolio export to Sheets.
+    if _pack_classify is not None:
+        _early = _pack_classify(text)
+        if _early in ("skill:browser", "skill:google-workspace"):
+            _log({"action": "classified", "category": _early,
+                  "text": text[:80], "tier": "skills_pack_priority"})
+            return _early
+
     # Tier 0: job-search agent. This has to run before the finetuned generic
     # router because job_search is not one of that router's supported tools.
     if _JOB_SEARCH_QUICK_RE.search(text):
@@ -516,10 +525,7 @@ def classify_intent(text: str) -> str:
         r"\b(portafolio|portfolio|iol\b|invertironline|cedears?|mis\s+acciones"
         r"|cotizaci[oó]n|saldo|comprar\s+\d|vender\s+\d|invertido|inversiones"
         r"|mi\s+cartera|broker)\b", re.IGNORECASE)
-    # "exportá el portafolio a la planilla" names the portfolio but is a Sheets export.
-    _pack_export = (_pack_classify is not None
-                    and _pack_classify(text) == "skill:google-workspace")
-    if _IOL_QUICK_RE.search(text) and not _pack_export:
+    if _IOL_QUICK_RE.search(text):
         _log({"action": "classified", "category": "iol_broker",
               "text": text[:80], "tier": "iol_keywords"})
         return "iol_broker"
@@ -1092,7 +1098,7 @@ def handle_non_skill(text: str, chat_id: str = CHAT_ID) -> str:
 
     # Guardrail: intercept live data queries we can't answer
     if _is_unsupported_live_data(text):
-        log.info("guardrail_hit kind=unsupported_live_data text=%r", text[:200])
+        log.info("guardrail_hit kind=unsupported_live_data text=%r", _redact_typed(text)[:200])
         try:
             from obs import log_router_decision
             log_router_decision(
@@ -1704,8 +1710,8 @@ def _process_update(token: str, update: dict, allowed: set):
         # Save to short-term memory (only important topics)
         try:
             from user_memory import add_context, is_worth_remembering
-            if is_worth_remembering(text, None):
-                add_context(text, None, response[:80])
+            if is_worth_remembering(_redact_typed(text), None):
+                add_context(_redact_typed(text), None, response[:80])
         except Exception:
             pass
 
