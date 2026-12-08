@@ -46,7 +46,9 @@ class SkillsClient(ApplicationsClient):
                     "UserKnownHostsFile=" + str(self.known_hosts),
                     "sbasadre@192.168.2.2",
                 ],
-                input=json.dumps({"name": name, "arguments": arguments}).encode(),
+                # UTF-8, not \u escapes: a full-length note in emoji stays under the
+                # runner's 16 KiB limit (4 bytes a character instead of 12).
+                input=json.dumps({"name": name, "arguments": arguments}, ensure_ascii=False).encode(),
                 capture_output=True,
                 timeout=SSH_TIMEOUT,
                 check=False,

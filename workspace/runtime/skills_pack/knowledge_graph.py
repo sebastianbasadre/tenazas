@@ -143,6 +143,8 @@ def describe(name: str) -> str | None:
         lines.append(f"• {k}: {v}")
     lines += [f"• {r['label']} {r['entity']}" for r in found["outgoing"]]
     lines += [f"• {r['entity']} {r['label']} {found['name']}" for r in found["incoming"]]
+    if found["truncated"]:
+        lines.append(f"• … y más relaciones (muestro hasta {MAX_LOOKUP_RELATIONS} por sentido)")
     return "\n".join(lines)
 
 

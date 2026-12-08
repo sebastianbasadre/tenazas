@@ -45,16 +45,21 @@ def capture(text: str, now: datetime | None = None) -> Path:
 
     Reachable from ChatGPT, so it never follows a link: a symlinked (or, on
     Windows, junctioned) Tenazas/Inbox folder or day file is refused rather
-    than written through. The day file is created with its header in one
-    exclusive open, so Telegram and the ChatGPT runner creating it at the same
-    moment cannot truncate each other's note.
+    than written through, and each folder is checked before it is created, so
+    a linked Tenazas folder never gets an Inbox made inside its target. Every
+    open appends (O_APPEND), the creating one included, so Telegram and the
+    ChatGPT runner writing at the same moment never overwrite each other; in
+    that rare race the header can land after the other writer's line.
     """
     now = now or datetime.now()
     root = vault()
-    inbox = root / "Tenazas" / "Inbox"
-    inbox.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
     real_root = root.resolve()
+    inbox = root / "Tenazas" / "Inbox"
     for folder in (root / "Tenazas", inbox):
+        if folder.is_symlink() or (folder.exists() and not folder.resolve().is_relative_to(real_root)):
+            raise UnsafeVault("Inbox folder is a link")
+        folder.mkdir(exist_ok=True)
         if folder.is_symlink() or not folder.resolve().is_relative_to(real_root):
             raise UnsafeVault("Inbox folder is a link")
     path = inbox / f"{now:%Y-%m-%d}.md"
@@ -64,7 +69,7 @@ def capture(text: str, now: datetime | None = None) -> Path:
     body = clean.replace("\n", "\n  ")
     line = f"- {now:%H:%M} {body}\n"
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o644)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o644)
         line = f"# Inbox {now:%Y-%m-%d}\n\n" + line
     except FileExistsError:
         try:

@@ -392,3 +392,74 @@ def test_relations_keep_insertion_order_and_report_truncation():
     assert result["entity"]["truncated"] is False
     knowledge_graph.add_relation("svc-extra", "depende de", "NAS")
     assert runner.dispatch("get_knowledge", {"name": "NAS"})["entity"]["truncated"] is True
+
+
+# ── review round 2 ─────────────────────────────────────────────────────────
+
+def test_creating_writer_never_overwrites_a_concurrent_append(isolated, monkeypatch):
+    """The second writer appends between the creator's open and its write."""
+    from datetime import datetime
+
+    from skills_pack import notes
+
+    real_fdopen = os.fdopen
+    day = isolated.vault / "Tenazas" / "Inbox" / f"{datetime.now():%Y-%m-%d}.md"
+
+    class Interleaved:
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self.fh.__exit__(*exc)
+
+        def write(self, data):
+            with open(day, "a", encoding="utf-8") as other:  # Telegram, mid-creation
+                other.write("- 10:00 nota de telegram\n")
+            return self.fh.write(data)
+
+    calls = []
+
+    def fdopen(fd, *args, **kwargs):
+        fh = real_fdopen(fd, *args, **kwargs)
+        calls.append(fd)
+        return Interleaved(fh) if len(calls) == 1 else fh
+
+    monkeypatch.setattr(notes.os, "fdopen", fdopen)
+    runner.dispatch("add_note", {"text": "nota de chatgpt"})
+    body = day.read_text(encoding="utf-8")
+    assert "nota de telegram" in body and "(ChatGPT) nota de chatgpt" in body
+
+
+def test_linked_tenazas_folder_gets_nothing_created_in_its_target(isolated):
+    outside = isolated.root / "outside"
+    outside.mkdir()
+    link_dir(isolated.vault / "Tenazas", outside)
+    with pytest.raises(ValueError, match="enlace"):
+        runner.dispatch("add_note", {"text": "hola"})
+    assert list(outside.iterdir()) == []
+
+
+def test_full_length_emoji_note_fits_the_transport(client_config, monkeypatch, capsys, isolated):
+    text = "🦀" * contract.MAX_NOTE_TEXT
+    contract.validate("add_note", {"text": text})
+    sent = []
+
+    def run(args, **kwargs):
+        sent.append(kwargs["input"])
+        return SimpleNamespace(returncode=0, stdout=b'{"ok":true,"data":{}}')
+
+    monkeypatch.setattr("workspace.runtime.mcp_skills_client.subprocess.run", run)
+    SkillsClient(client_config).call("add_note", {"text": text})
+    assert len(sent[0]) <= contract.MAX_REQUEST
+    out = run_main(monkeypatch, capsys, sent[0])
+    assert out["ok"] is True and out["data"]["characters"] == contract.MAX_NOTE_TEXT
+
+
+def test_telegram_describe_says_when_relations_were_cut():
+    for i in range(knowledge_graph.MAX_LOOKUP_RELATIONS + 1):
+        knowledge_graph.add_relation(f"svc{i:02d}", "depende de", "NAS")
+    text = knowledge_graph.describe("NAS")
+    assert text.splitlines()[-1].startswith("• … y más relaciones")
