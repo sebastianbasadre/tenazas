@@ -442,7 +442,7 @@ def test_linked_tenazas_folder_gets_nothing_created_in_its_target(isolated):
     assert list(outside.iterdir()) == []
 
 
-def test_full_length_emoji_note_fits_the_transport(client_config, monkeypatch, capsys, isolated):
+def test_full_length_emoji_note_fits_the_client_to_runner_hop(client_config, monkeypatch, capsys, isolated):
     text = "🦀" * contract.MAX_NOTE_TEXT
     contract.validate("add_note", {"text": text})
     sent = []
@@ -463,3 +463,34 @@ def test_telegram_describe_says_when_relations_were_cut():
         knowledge_graph.add_relation(f"svc{i:02d}", "depende de", "NAS")
     text = knowledge_graph.describe("NAS")
     assert text.splitlines()[-1].startswith("• … y más relaciones")
+
+
+# ── review round 3 ─────────────────────────────────────────────────────────
+
+def test_full_length_escaped_emoji_call_fits_the_proxy_and_gateway_body_limits():
+    from workspace.runtime import mcp_oauth_config, mcp_readonly_gateway
+
+    request_limit = mcp_oauth_config.ProxyConfig.__dataclass_fields__["request_limit"].default
+    meta = {"openai/userAgent": "ChatGPT/1.2026.340 (iOS 19.1; iPhone17,1)", "openai/locale": "es-AR",
+            "openai/userLocation": {"city": "Buenos Aires", "region": "CABA", "country": "AR",
+                                    "timezone": "America/Argentina/Buenos_Aires"},
+            "openai/subject": "x" * 200, "openai/widgetSessionId": "y" * 64}
+    body = json.dumps({"jsonrpc": "2.0", "id": "call_" + "z" * 40, "method": "tools/call",
+                       "params": {"name": "add_note", "arguments": {"text": "🦀" * contract.MAX_NOTE_TEXT},
+                                  "_meta": meta}}, ensure_ascii=True).encode()
+    assert len(body) <= min(request_limit, mcp_readonly_gateway.MAX_BODY)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
+def test_chatgpt_notes_are_readable_by_the_vault_sync(isolated):
+    import stat
+
+    previous = os.umask(0o077)  # the runner's own umask
+    try:
+        result = runner.dispatch("add_note", {"text": "hola"})
+    finally:
+        os.umask(previous)
+    day = isolated.vault / result["saved_to"]
+    assert stat.S_IMODE(day.stat().st_mode) == 0o644
+    assert stat.S_IMODE(day.parent.stat().st_mode) == 0o755
+    assert stat.S_IMODE((isolated.vault / "Tenazas").stat().st_mode) == 0o755

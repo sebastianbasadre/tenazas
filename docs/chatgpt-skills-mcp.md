@@ -10,7 +10,7 @@ cuenta, así que esos skills no se exponen.
 | Herramienta | Qué hace | Permiso |
 |---|---|---|
 | `search_notes` | Busca una palabra o frase en el vault de notas; hasta 10 líneas, con archivo y línea, y si hay más | `read:tenazas` |
-| `add_note` | Agrega una nota al Inbox del día, marcada `(ChatGPT)` | `read:tenazas` + `write:notes` |
+| `add_note` | Agrega una nota de hasta 1200 caracteres al Inbox del día, marcada `(ChatGPT)`, con permisos 644 para que la sincronización del vault la lea | `read:tenazas` + `write:notes` |
 | `get_knowledge` | Una entidad del grafo: tipo, atributos y relaciones en ambos sentidos | `read:tenazas` |
 | `search_documents` | Busca en el texto de facturas y extractos archivados; los más nuevos primero, hasta 10 líneas | `read:tenazas` |
 
@@ -54,7 +54,7 @@ Requiere que el NAS ya corra la rama con `skills_mcp_runner.py` (checkout +
    `ssh-keygen -t ed25519 -N "" -f nas-key -C tenazas-skills-mcp`
 2. **NAS**: agregar a `~sbasadre/.ssh/authorized_keys` una línea:
    ```
-   from="192.168.2.91",command="/usr/local/bin/docker exec -i -u tenazas openclaw python3 /home/tenazas/runtime/skills_mcp_runner.py",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA… tenazas-skills-mcp
+   from="192.168.2.91",restrict,command="/usr/local/bin/docker exec -i -u tenazas -w /home/tenazas/runtime openclaw python3 /home/tenazas/runtime/skills_mcp_runner.py" ssh-ed25519 AAAA… tenazas-skills-mcp
    ```
 3. **Bundle** (en la PC, desde el commit revisado):
    `python tools/deploy_skills_mcp.py build --base <ref con el gateway instalado> --head <ref revisado> --out <dir>`

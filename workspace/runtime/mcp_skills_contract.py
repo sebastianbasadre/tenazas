@@ -12,9 +12,11 @@ import re
 READ_SCOPE = "read:tenazas"
 NOTES_WRITE_SCOPE = "write:notes"
 MAX_REQUEST = 16384
-# notes.capture keeps 4000 characters, and the runner prefixes "(ChatGPT) ";
-# a test holds the two together so a full-length note is saved whole.
-MAX_NOTE_TEXT = 3980
+# The proxy and the gateway cap the whole JSON-RPC body at 16 KiB, and a client
+# may send non-ASCII as \u escapes (12 bytes for an emoji). 1200 characters keep
+# a fully escaped emoji note plus a generous _meta under that cap; a test holds
+# it, and also that notes.capture (4000, after "(ChatGPT) ") saves it whole.
+MAX_NOTE_TEXT = 1200
 
 
 def _string(maximum, description, *, multiline=False):

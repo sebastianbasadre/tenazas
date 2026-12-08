@@ -28,10 +28,15 @@ def dispatch(name, arguments):
         }
     if name == "add_note":
         text = arguments["text"].strip()
+        # The vault is shared (Obsidian sync reads it as another user), so its
+        # files get the usual 644/755, not this process's private umask.
+        previous = os.umask(0o022)
         try:
             path = notes.capture(f"{SOURCE_MARK} {text}")
         except notes.UnsafeVault:
             raise ValueError("El Inbox del vault es un enlace; no escribí la nota.") from None
+        finally:
+            os.umask(previous)
         return {"saved_to": path.relative_to(notes.vault()).as_posix(), "characters": len(text)}
     if name == "get_knowledge":
         entity = knowledge_graph.lookup(arguments["name"])
