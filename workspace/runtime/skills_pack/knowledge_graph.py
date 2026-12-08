@@ -93,25 +93,51 @@ def add_relation(src: str, rel: str, dst: str) -> None:
         conn.execute("INSERT OR IGNORE INTO relations VALUES (?, ?, ?, ?)", (s, rel, d, time.time()))
 
 
-def describe(name: str) -> str | None:
+MAX_LOOKUP_RELATIONS = 50
+
+
+def lookup(name: str) -> dict | None:
+    """One entity, its attributes and its relations both ways, or None.
+
+    Exact key first, then the shortest key containing the name (LIKE wildcards
+    in the name are escaped, so "_" and "%" match themselves).
+    """
     key = _key(name)
+    if not key:
+        return None
     with _db() as conn:
         row = conn.execute("SELECT name, type, attrs FROM entities WHERE key = ?", (key,)).fetchone()
         if not row:
-            row = conn.execute("SELECT name, type, attrs, key FROM entities WHERE key LIKE ? "
-                               "ORDER BY length(key) LIMIT 1", (f"%{key}%",)).fetchone()
+            pattern = "%" + key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            row = conn.execute("SELECT name, type, attrs, key FROM entities WHERE key LIKE ? ESCAPE '\\' "
+                               "ORDER BY length(key) LIMIT 1", (pattern,)).fetchone()
             if not row:
                 return None
             key = row[3]
         out_rel = conn.execute("SELECT r.rel, e.name FROM relations r JOIN entities e "
-                               "ON e.key = r.dst WHERE r.src = ?", (key,)).fetchall()
+                               "ON e.key = r.dst WHERE r.src = ? ORDER BY e.name LIMIT ?",
+                               (key, MAX_LOOKUP_RELATIONS)).fetchall()
         in_rel = conn.execute("SELECT r.rel, e.name FROM relations r JOIN entities e "
-                              "ON e.key = r.src WHERE r.dst = ?", (key,)).fetchall()
-    lines = [f"{row[0]} ({row[1]})"]
-    for k, v in json.loads(row[2]).items():
+                              "ON e.key = r.src WHERE r.dst = ? ORDER BY e.name LIMIT ?",
+                              (key, MAX_LOOKUP_RELATIONS)).fetchall()
+    return {
+        "name": row[0],
+        "type": row[1],
+        "attributes": json.loads(row[2]),
+        "outgoing": [{"relation": r, "label": REL_LABEL.get(r, r), "entity": n} for r, n in out_rel],
+        "incoming": [{"relation": r, "label": REL_LABEL.get(r, r), "entity": n} for r, n in in_rel],
+    }
+
+
+def describe(name: str) -> str | None:
+    found = lookup(name)
+    if not found:
+        return None
+    lines = [f"{found['name']} ({found['type']})"]
+    for k, v in found["attributes"].items():
         lines.append(f"• {k}: {v}")
-    lines += [f"• {REL_LABEL.get(r, r)} {n}" for r, n in out_rel]
-    lines += [f"• {n} {REL_LABEL.get(r, r)} {row[0]}" for r, n in in_rel]
+    lines += [f"• {r['label']} {r['entity']}" for r in found["outgoing"]]
+    lines += [f"• {r['entity']} {r['label']} {found['name']}" for r in found["incoming"]]
     return "\n".join(lines)
 
 

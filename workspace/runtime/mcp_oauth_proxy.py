@@ -30,6 +30,13 @@ PUBLIC_METHODS = frozenset(
 )
 APPLICATION_WRITE_SCOPE = "write:applications"
 APPLICATION_WRITE_TOOLS = frozenset({"register_job_application", "update_job_application", "resolve_job_mail_suggestion", "delete_job_application"})
+NOTES_WRITE_SCOPE = "write:notes"
+NOTES_WRITE_TOOLS = frozenset({"add_note"})
+# Each tool that writes, and the scope its token must carry beyond read:tenazas.
+WRITE_SCOPES = {
+    **{tool: APPLICATION_WRITE_SCOPE for tool in APPLICATION_WRITE_TOOLS},
+    **{tool: NOTES_WRITE_SCOPE for tool in NOTES_WRITE_TOOLS},
+}
 
 
 class ValidatorUnavailable(Exception):
@@ -346,9 +353,11 @@ class Handler(BaseHTTPRequestHandler):
             token = authorization[7:].strip()
             try:
                 claims = self.server.validator.validate(token)
-                if request["method"] == "tools/call" and isinstance(request.get("params"), dict) and request["params"].get("name") in APPLICATION_WRITE_TOOLS:
-                    if APPLICATION_WRITE_SCOPE not in str(claims.get("scope", "")).split():
-                        return self.reply(403, {"error": "application write permission required"}, challenge="insufficient_scope", required_scope=APPLICATION_WRITE_SCOPE)
+                tool = request["params"].get("name") if request["method"] == "tools/call" and isinstance(request.get("params"), dict) else None
+                write_scope = WRITE_SCOPES.get(tool) if isinstance(tool, str) else None
+                if write_scope and write_scope not in str(claims.get("scope", "")).split():
+                    message = "application write permission required" if write_scope == APPLICATION_WRITE_SCOPE else "write permission required"
+                    return self.reply(403, {"error": message}, challenge="insufficient_scope", required_scope=write_scope)
             except InsufficientScope:
                 return self.reply(
                     403, {"error": "insufficient scope"}, challenge="insufficient_scope"
@@ -375,7 +384,7 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "resource": self.server.config.audience,
                     "authorization_servers": [self.server.config.issuer],
-                    "scopes_supported": [REQUIRED_SCOPE, APPLICATION_WRITE_SCOPE],
+                    "scopes_supported": [REQUIRED_SCOPE, APPLICATION_WRITE_SCOPE, NOTES_WRITE_SCOPE],
                 },
             )
         self.reply(405, {"error": "method forbidden"})

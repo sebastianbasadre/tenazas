@@ -36,6 +36,10 @@ Paths según [deploy_applications_mcp.py](../tools/deploy_applications_mcp.py) y
 
 Contrato de seguridad del proxy: [tenazas-oauth-proxy.md](tenazas-oauth-proxy.md).
 
+Las herramientas de notas, grafo y documentos (cuando se instale la release
+`skills-chatgpt-v1`) usan su propia clave en `/etc/tenazas-skills-mcp/` y drop-ins
+`zzz-skills.conf`: [chatgpt-skills-mcp.md](chatgpt-skills-mcp.md).
+
 ## Qué cliente usa el túnel
 
 `tenazas-tunnel` es el **OpenAI Secure MCP Tunnel** (`tunnel-client-runtime`):

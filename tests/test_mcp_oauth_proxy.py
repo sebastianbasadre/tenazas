@@ -726,3 +726,35 @@ def test_proxy_gateway_snapshot_compatibility(running, config, keys, monkeypatch
         backend.shutdown()
         backend.server_close()
         thread.join(timeout=3)
+
+
+@pytest.mark.parametrize("scope", ["read:tenazas", "read:tenazas write:applications"])
+def test_add_note_needs_the_notes_write_scope(running, config, keys, scope):
+    _, request, captured = running
+    payload = rpc(params={"name": "add_note", "arguments": {"text": "hola"}})
+    status, headers, _ = request(payload, auth="Bearer " + encode(config, keys[0], {"scope": scope}))
+    assert status == 403 and 'scope="write:notes"' in headers["WWW-Authenticate"]
+    assert not captured
+
+
+def test_notes_write_scope_forwards_add_note_but_not_job_writes(running, config, keys):
+    _, request, captured = running
+    token = "Bearer " + encode(config, keys[0], {"scope": "read:tenazas write:notes"})
+    payload = rpc(params={"name": "add_note", "arguments": {"text": "hola"}})
+    assert request(payload, auth=token)[0] == 200
+    assert json.loads(captured[0][0]) == payload
+    status, headers, _ = request(rpc(params={"name": "delete_job_application", "arguments": {}}), auth=token)
+    assert status == 403 and "write:applications" in headers["WWW-Authenticate"]
+    assert len(captured) == 1
+
+
+@pytest.mark.parametrize("name", ["search_notes", "get_knowledge", "search_documents"])
+def test_skill_reads_need_only_the_read_scope(running, config, keys, name):
+    _, request, captured = running
+    assert request(rpc(params={"name": name, "arguments": {}}), auth="Bearer " + encode(config, keys[0]))[0] == 200
+    assert len(captured) == 1
+
+
+def test_metadata_lists_the_notes_write_scope(running):
+    status, _, body = running[1](method="GET", path="/.well-known/oauth-protected-resource/mcp")
+    assert status == 200 and "write:notes" in json.loads(body)["scopes_supported"]

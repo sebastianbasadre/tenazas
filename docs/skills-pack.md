@@ -32,6 +32,10 @@ Cada skill toma la idea de uno de los skills más instalados de ClawHub (datos d
    - `ENABLE_SKILLS_PACK_WATCH=true` activa la alerta de CI, las lecciones de los domingos a las 21 y las noticias a la hora `TENAZAS_NEWS_HOUR`, cada 15 minutos vía `service_supervisor`.
    - El navegador: `docker compose --profile browser up -d browser`.
 
+## Desde ChatGPT
+
+Notas (buscar y agregar), el grafo y la búsqueda en documentos también se usan desde ChatGPT, por el MCP de Tenazas: [chatgpt-skills-mcp.md](chatgpt-skills-mcp.md). La búsqueda en notas y en documentos ignora los enlaces simbólicos que salen del vault o del archivo.
+
 ## Aprobaciones
 
 - Las acciones del pack se aprueban solo con el botón de su mensaje. `aprobar <texto>` las ignora, porque un texto como "navegador" podría coincidir con otra propuesta pendiente.

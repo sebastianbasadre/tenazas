@@ -47,20 +47,25 @@ def capture(text: str, now: datetime | None = None) -> Path:
     return path
 
 
-def search(term: str) -> list[tuple[str, int, str]]:
-    term_l = term.lower()
+def search(term: str, limit: int = MAX_HITS) -> list[tuple[str, int, str]]:
+    """Literal search across the vault. Symlinked files are skipped: the vault
+    is reachable from ChatGPT, so a link must not read a file outside it."""
+    term_l = term.strip().lower()
     hits = []
     root = vault()
-    if not root.exists():
+    if not term_l or not root.exists():
         return hits
+    real_root = root.resolve()
     for path in sorted(root.rglob("*.md")):
-        if ".obsidian" in path.parts or ".trash" in path.parts:
+        if ".obsidian" in path.parts or ".trash" in path.parts or path.is_symlink():
+            continue
+        if not path.resolve().is_relative_to(real_root):  # a symlinked folder inside the vault
             continue
         try:
             for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                 if term_l in line.lower():
-                    hits.append((str(path.relative_to(root)), n, line.strip()[:200]))
-                    if len(hits) >= MAX_HITS:
+                    hits.append((str(path.relative_to(root).as_posix()), n, line.strip()[:200]))
+                    if len(hits) >= limit:
                         return hits
         except OSError:
             continue

@@ -58,10 +58,12 @@ class Gateway(ThreadingHTTPServer):
         resource_url=None,
         authorization_server=None,
         applications=None,
+        skills=None,
     ):
         self.resource_url = resource_url
         self.authorization_server = authorization_server
         self.applications = applications
+        self.skills = skills
         self.token_file = Path(token_file)
         load_token(self.token_file)
         self.limit, self.window = limit, window
@@ -225,24 +227,30 @@ class Handler(BaseHTTPRequestHandler):
                         "annotations": {"readOnlyHint": True, "destructiveHint": False},
                     }
                     for name in adapter.TOOLS
-                ] + self.application_tools()
+                ] + self.application_tools() + self.skill_tools()
             }
         elif method == "tools/call":
+            application_names = {t["name"] for t in self.application_tools()}
+            skill_names = {t["name"] for t in self.skill_tools()}
             if (
                 set(params) - {"name", "arguments", "_meta"}
                 or not isinstance(params.get("arguments", {}), dict)
                 or ("_meta" in params and not isinstance(params["_meta"], dict))
                 or not isinstance(params.get("name"), str)
-                or params.get("name") not in (*adapter.TOOLS, *(t["name"] for t in self.application_tools()))
+                or params.get("name") not in (*adapter.TOOLS, *application_names, *skill_names)
                 or (params.get("name") in adapter.TOOLS and params.get("arguments", {}) != {})
             ):
                 error = {"code": -32602, "message": "Tool or arguments forbidden"}
             else:
+                is_application = params["name"] in application_names
+                is_skill = params["name"] in skill_names
                 try:
-                    is_application = params["name"] not in adapter.TOOLS
                     if is_application:
                         from workspace.runtime.mcp_applications_contract import validate
                         validate(params["name"], params.get("arguments", {}))
+                    elif is_skill:
+                        from workspace.runtime.mcp_skills_contract import validate as validate_skill
+                        validate_skill(params["name"], params.get("arguments", {}))
                     else:
                         mcp_cache_policy.validate_cache(adapter.CACHE_ROOT)
                     AUDIT.info("tool=%s", params["name"])
@@ -250,14 +258,20 @@ class Handler(BaseHTTPRequestHandler):
                     if is_application:
                         response = self.server.applications.call(params["name"], params.get("arguments", {}))
                         value, is_error = response["data"], not response["ok"]
+                    elif is_skill:
+                        response = self.server.skills.call(params["name"], params.get("arguments", {}))
+                        value, is_error = response["data"], not response["ok"]
                     else:
                         value = adapter.call_tool(params["name"])
                     result = {
                         "content": [{"type": "text", "text": json.dumps(value, allow_nan=False)}],
                         "isError": is_error,
                     }
+                    if is_skill and not is_error:
+                        # The skills tools declare an outputSchema, so the result carries it too.
+                        result["structuredContent"] = value
                 except ValueError:
-                    error = {"code": -32602, "message": "Invalid arguments or unavailable data"} if is_application else {"code": -32603, "message": "Read unavailable"}
+                    error = {"code": -32602, "message": "Invalid arguments or unavailable data"} if (is_application or is_skill) else {"code": -32603, "message": "Read unavailable"}
                 except Exception:
                     error = {"code": -32603, "message": "Read unavailable"}
         else:
@@ -275,6 +289,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.applications is None:
             return []
         from workspace.runtime.mcp_applications_contract import tools
+        return tools()
+
+    def skill_tools(self):
+        if self.server.skills is None:
+            return []
+        from workspace.runtime.mcp_skills_contract import tools
         return tools()
 
     def do_GET(self):
@@ -305,6 +325,7 @@ def main():
     parser.add_argument("--cert")
     parser.add_argument("--key")
     parser.add_argument("--applications-config", type=Path)
+    parser.add_argument("--skills-config", type=Path)
     args = parser.parse_args()
     if not args.cert or not args.key:
         parser.error("TLS certificate and key required")
@@ -313,12 +334,17 @@ def main():
     if args.applications_config is not None:
         from workspace.runtime.mcp_applications_client import ApplicationsClient
         applications = ApplicationsClient(args.applications_config)
+    skills = None
+    if args.skills_config is not None:
+        from workspace.runtime.mcp_skills_client import SkillsClient
+        skills = SkillsClient(args.skills_config)
     server = Gateway(
         ("127.0.0.1", args.port),
         args.token_file,
         resource_url=args.resource_url,
         authorization_server=args.authorization_server,
         applications=applications,
+        skills=skills,
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2

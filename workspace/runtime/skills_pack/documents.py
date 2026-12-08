@@ -86,10 +86,46 @@ def extract_fields(text: str) -> dict:
     return fields
 
 
+MAX_SEARCH_HITS = 10
+
+
+def docs_dir() -> Path:
+    """Where archived document text lives; the RAG ingester reads it too (TENAZAS_DOCS_DIR)."""
+    import os
+    return Path(os.environ.get("TENAZAS_DOCS_DIR", "/home/tenazas/.openclaw/workspace/knowledge/documents"))
+
+
+def search_archive(term: str) -> tuple[list[dict], bool]:
+    """Literal, case-insensitive search over archived documents.
+
+    Returns (matches, truncated). Newest documents first; each match names the
+    archived file, the line and the line's text (cut to 200 characters).
+    """
+    term_l = term.strip().lower()
+    root = docs_dir()
+    hits: list[dict] = []
+    if not term_l or not root.is_dir():
+        return hits, False
+    real_root = root.resolve()
+    for path in sorted(root.glob("*.md"), reverse=True):
+        # Reachable from ChatGPT: a link must not read a file outside the archive.
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != real_root:
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for n, line in enumerate(lines, 1):
+            if term_l in line.lower():
+                if len(hits) >= MAX_SEARCH_HITS:
+                    return hits, True
+                hits.append({"document": path.name, "line": n, "text": line.strip()[:200]})
+    return hits, False
+
+
 def _archive(text: str, fields: dict, filename: str) -> Path:
     """Keep the text where the RAG ingester reads it (TENAZAS_DOCS_DIR)."""
-    import os
-    base = Path(os.environ.get("TENAZAS_DOCS_DIR", "/home/tenazas/.openclaw/workspace/knowledge/documents"))
+    base = docs_dir()
     base.mkdir(parents=True, exist_ok=True)
     stem = re.sub(r"[^\w.-]", "_", Path(filename).stem)[:60] or "documento"
     path = base / f"{datetime.now():%Y%m%d-%H%M%S}-{stem}.md"

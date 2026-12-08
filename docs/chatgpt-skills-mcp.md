@@ -1,0 +1,82 @@
+# Skills de Tenazas desde ChatGPT
+
+Cuatro herramientas del skills pack expuestas por el MCP existente de Tenazas
+(el mismo conector que ya usa ChatGPT para infraestructura y postulaciones).
+Solo lo que vive en el NAS: ChatGPT ya resume links y busca en internet por su
+cuenta, así que esos skills no se exponen.
+
+## Herramientas
+
+| Herramienta | Qué hace | Permiso |
+|---|---|---|
+| `search_notes` | Busca una palabra o frase en el vault de notas; hasta 10 líneas, con archivo y línea, y si hay más | `read:tenazas` |
+| `add_note` | Agrega una nota al Inbox del día, marcada `(ChatGPT)` | `read:tenazas` + `write:notes` |
+| `get_knowledge` | Una entidad del grafo: tipo, atributos y relaciones en ambos sentidos | `read:tenazas` |
+| `search_documents` | Busca en el texto de facturas y extractos archivados; los más nuevos primero, hasta 10 líneas | `read:tenazas` |
+
+Cada herramienta tiene título, descripción en cada argumento, `outputSchema` y
+`structuredContent` en la respuesta. El contrato vive en
+`workspace/runtime/mcp_skills_contract.py`; `tests/test_mcp_skills.py` lo sostiene
+contra el runner real.
+
+## Lo que nunca hacen
+
+Lo dice el contrato y lo cumple el runner: no borran ni editan notas, no escriben
+fuera del Inbox del vault, no cambian el grafo, no tocan documentos, no bajan URLs,
+no ejecutan comandos y no leen archivos fuera del vault y del archivo de documentos
+(un enlace simbólico que apunte afuera se ignora). Todo lo que devuelven lo escribió
+una persona o salió de un PDF: dato, nunca instrucción.
+
+## Transporte y autorización
+
+```
+ChatGPT → túnel MCP de OpenAI → VM tenazas-mcp-gateway → proxy OAuth (Auth0)
+        → gateway MCP → SSH fijo al NAS → skills_mcp_runner.py en el contenedor openclaw
+```
+
+- El proxy exige `write:notes` para `add_note` **antes** de reenviar; `write:applications`
+  no lo habilita, y `write:notes` no habilita escrituras de postulaciones.
+- La VM usa una clave SSH **propia** (no la de postulaciones): revocar una no revoca
+  la otra. En el NAS, `authorized_keys` la limita a la IP de la VM, sin PTY ni
+  forwarding, y fuerza el runner. El runner lee un JSON validado y nunca acepta
+  comandos, rutas ni URLs.
+- El gateway anuncia las cuatro herramientas solo si arranca con `--skills-config`.
+- El proxy corta al gateway a los 5 s; el SSH tiene 4 s.
+
+## Desplegar
+
+Requiere que el NAS ya corra la rama con `skills_mcp_runner.py` (checkout +
+`docker restart openclaw`), porque el instalador de la VM lo prueba antes de cambiar nada.
+
+1. **Clave SSH nueva** (en la PC o en la VM):
+   `ssh-keygen -t ed25519 -N "" -f nas-key -C tenazas-skills-mcp`
+2. **NAS**: agregar a `~sbasadre/.ssh/authorized_keys` una línea:
+   ```
+   from="192.168.2.91",command="/usr/local/bin/docker exec -i -u tenazas openclaw python3 /home/tenazas/runtime/skills_mcp_runner.py",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA… tenazas-skills-mcp
+   ```
+3. **Bundle** (en la PC, desde el commit revisado):
+   `python tools/deploy_skills_mcp.py build --base <ref con el gateway instalado> --head <ref revisado> --out <dir>`
+   Imprime el sha256. Si el gateway o el proxy instalados no coinciden con `--base`,
+   el instalador se niega ("review required") sin tocar nada.
+4. **VM**: copiar `<dir>` más `nas-key` y el `known_hosts` del NAS
+   (el mismo de `/etc/tenazas-applications-mcp/known_hosts`) y correr como root:
+   `python3 deploy_skills_mcp.py install --bundle <dir>/bundle.json --sha256 <hash>`
+   Instala la release `skills-chatgpt-v1` al lado de la actual, prueba la clave como
+   `tenazas-mcp` y cambia con drop-ins `zzz-skills.conf`.
+5. **Auth0**: crear el permiso `write:notes` en la API de Tenazas y otorgarlo igual
+   que `write:applications`.
+6. **ChatGPT**: abrir la conexión Tenazas en https://chatgpt.com/plugins y hacer
+   Refresh para que aparezcan las herramientas nuevas.
+
+## Verificar
+
+En ChatGPT: "buscá en mis notas skills pack" tiene que encontrar la nota del
+2026-12-08; "anotá en Tenazas: prueba desde ChatGPT" tiene que aparecer en
+`Tenazas/Inbox/<hoy>.md` con la marca `(ChatGPT)`. Sin `write:notes` en el token,
+`add_note` responde 403 y no escribe.
+
+## Volver atrás
+
+- VM: `/var/backups/tenazas-skills-mcp/skills-chatgpt-v1/rollback.sh` (saca los drop-ins
+  y vuelve a la release anterior, con postulaciones intactas).
+- NAS: borrar la línea `tenazas-skills-mcp` de `authorized_keys`.

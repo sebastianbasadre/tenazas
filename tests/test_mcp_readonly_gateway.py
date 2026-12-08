@@ -206,3 +206,63 @@ def test_policy_failure_returns_generic_error(rpc, monkeypatch):
     monkeypatch.setattr(gateway.mcp_cache_policy, "validate_cache", fail)
     response = rpc(call("tools/call", params={"name": "get_status"}))[1]
     assert response["error"] == {"code": -32603, "message": "Read unavailable"}
+
+
+def test_skill_tools_are_optional_typed_and_carry_structured_content(rpc):
+    from workspace.runtime import mcp_skills_contract as skills_contract
+
+    names = {t["name"] for t in rpc(call("tools/list"))[1]["result"]["tools"]}
+    assert not names & set(skills_contract.DEFINITIONS)
+    response = rpc(call("tools/call", params={"name": "search_notes", "arguments": {"query": "x"}}))[1]
+    assert response["error"]["code"] == -32602
+
+    captured = []
+    data = {"query": "x", "matches": [], "truncated": False}
+
+    class Skills:
+        def call(self, name, arguments):
+            captured.append((name, arguments))
+            return {"ok": True, "data": data}
+
+    rpc.server.skills = Skills()
+    tools = rpc(call("tools/list"))[1]["result"]["tools"]
+    assert {t["name"] for t in tools} == set(adapter.TOOLS) | set(skills_contract.DEFINITIONS)
+    response = rpc(call("tools/call", params={"name": "search_notes", "arguments": {"query": "x"}}))[1]
+    assert response["result"]["structuredContent"] == data
+    assert json.loads(response["result"]["content"][0]["text"]) == data
+    assert response["result"]["isError"] is False
+    response = rpc(call("tools/call", params={"name": "search_notes", "arguments": {"query": "x", "path": "/etc"}}))[1]
+    assert response["error"]["code"] == -32602 and len(captured) == 1
+
+
+def test_skill_tool_failure_is_an_error_result_without_structured_content(rpc):
+    class Skills:
+        def call(self, name, arguments):
+            return {"ok": False, "data": {"code": "SKILLS_SERVICE_UNAVAILABLE"}}
+
+    rpc.server.skills = Skills()
+    result = rpc(call("tools/call", params={"name": "get_knowledge", "arguments": {"name": "NAS"}}))[1]["result"]
+    assert result["isError"] is True and "structuredContent" not in result
+
+
+def test_skill_transport_failure_is_generic(rpc):
+    class Skills:
+        def call(self, name, arguments):
+            raise ValueError("Skills service unavailable")
+
+    rpc.server.skills = Skills()
+    response = rpc(call("tools/call", params={"name": "search_documents", "arguments": {"query": "x"}}))[1]
+    assert response["error"] == {"code": -32602, "message": "Invalid arguments or unavailable data"}
+
+
+def test_applications_and_skills_together(rpc):
+    class Both:
+        def call(self, name, arguments):
+            return {"ok": True, "data": {"name": name}}
+
+    rpc.server.applications = Both()
+    rpc.server.skills = Both()
+    assert len(rpc(call("tools/list"))[1]["result"]["tools"]) == 21
+    for name, arguments in (("get_job_applications", {}), ("add_note", {"text": "hola"})):
+        response = rpc(call("tools/call", params={"name": name, "arguments": arguments}))[1]
+        assert json.loads(response["result"]["content"][0]["text"]) == {"name": name}
