@@ -69,13 +69,38 @@ def parse_steps(text: str) -> tuple[str, list[dict]]:
     return url_match.group(0), steps
 
 
-_FILL_VALUE_RE = re.compile(r"""((?:fill|complet[aá]|escrib[ií])\s+(?:"[^"]*"|'[^']*'|\S+)\s+)(?:"[^"]*"|'[^']*'|\S+)""",
-                            re.I)
+_FILL_VERBS = ("fill", "completá", "escribí")
+
+
+def is_step_command(text: str) -> bool:
+    """A browser step command: "navegador: URL | paso | paso"."""
+    head = (text or "").split("|", 1)[0]
+    return "|" in (text or "") and bool(URL_RE.search(head)) and "navegador" in text.lower()
 
 
 def redact_typed_values(text: str) -> str:
-    """Hide the value of every fill step in a raw message, for logs and history."""
-    return _FILL_VALUE_RE.sub(lambda m: m.group(1) + '"•••"', text or "")
+    """Hide the value of every fill step of a browser step command.
+
+    Any other message comes back unchanged: "escribí un poema" is not a step.
+    A fill segment that does not parse is hidden whole, so a value with
+    escaped quotes never leaks partly.
+    """
+    if not isinstance(text, str) or not is_step_command(text):
+        return text
+    parts = text.split("|")
+    out = [parts[0]]
+    for part in parts[1:]:
+        words = part.strip().split(None, 1)
+        if not words or words[0].lower() not in _FILL_VERBS:
+            out.append(part)
+            continue
+        try:
+            tokens = shlex.split(part)
+            label = tokens[1] if len(tokens) >= 2 else "?"
+        except ValueError:
+            label = "?"
+        out.append(f' {words[0]} "{label}" "•••" ')
+    return "|".join(out)
 
 
 def describe_steps(steps: list[dict]) -> str:

@@ -59,7 +59,7 @@ _URL = r"https?://\S+"
 # Words that belong to existing skills. A pack route never takes a message that has them:
 # expenses (skill:expense), reminders, mail, job search, arr-monitor (series and movies).
 _EXPENSE = r"gast\w*|pagu[eé]|compr[eé]|\d+\s*(?:pesos|mangos|lucas|usd|d[oó]lares)"
-_AMOUNT = r"(?!.*\$\s*\d)"  # "$5000" (no word boundary before "$", so it is its own lookahead)
+_AMOUNT = r"(?!(?s:.*)\$\s*\d)"  # "$5000" (no word boundary before "$", so it is its own lookahead)
 _REMINDER = (r"lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|ma[ñn]ana|hoy|pasado|"
              r"vence\w*|vencimiento|turno|cumple\w*|pagar|llamar|a\s+las|\d{1,2}(?::\d{2})?\s*(?:hs?|am|pm)|"
              r"el\s+\d{1,2}\b|\d{1,2}/\d{1,2}")

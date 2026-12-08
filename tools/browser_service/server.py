@@ -20,11 +20,12 @@ WebRTC are off so nothing leaves outside the proxy. If the page tried a
 private address, no page content is returned.
 """
 
+import contextlib
 import hmac
 import ipaddress
 import json
 import os
-import select
+import selectors
 import socket
 import socketserver
 import threading
@@ -39,6 +40,7 @@ MAX_TEXT = 20_000
 NAV_TIMEOUT_MS = 30_000
 PLACEHOLDER_TOKENS = {"replace-with-random-32-byte-token", "changeme"}
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
+_SITE_LOCAL = ipaddress.ip_network("fec0::/10")
 MAX_HEAD = 65_536
 IDLE_SECONDS = 60
 
@@ -47,37 +49,43 @@ class PrivateAddress(ValueError):
     pass
 
 
+class Unresolvable(OSError):
+    """A name with no address: a dead third-party domain, not an attack."""
+
+
 def ip_blocked(ip: ipaddress._BaseAddress) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
             or ip.is_multicast or ip.is_unspecified
-            or (isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT))
+            or (isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT)
+            or (isinstance(ip, ipaddress.IPv6Address) and ip in _SITE_LOCAL))
 
 
-def resolve_public(host: str, port: int) -> tuple:
-    """Resolve once and return (family, sockaddr) to connect to. Raise
-    PrivateAddress when the name does not resolve or any address is private."""
+def resolve_public(host: str, port: int) -> list[tuple]:
+    """Resolve once and return the (family, sockaddr) list to connect to.
+    Raise PrivateAddress when any address is private, Unresolvable when none."""
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError, ValueError) as exc:
-        raise PrivateAddress(f"cannot resolve {host}") from exc
+        raise Unresolvable(f"cannot resolve {host}") from exc
     if not infos:
-        raise PrivateAddress(f"cannot resolve {host}")
+        raise Unresolvable(f"cannot resolve {host}")
     for info in infos:
         if ip_blocked(ipaddress.ip_address(info[4][0].split("%")[0])):
             raise PrivateAddress(f"{host} resolves to a private address")
-    return infos[0][0], infos[0][4]
+    return [(info[0], info[4]) for info in infos]
 
 
 def host_is_private(url: str) -> bool:
-    """Early refusal before a navigation. The proxy is what enforces it."""
+    """Early refusal before a navigation. The proxy is what enforces it.
+    A name that does not resolve is refused here too: there is nothing to open."""
     host = urllib.parse.urlsplit(url).hostname
     if not host:
         return True
     try:
         resolve_public(host, 443)
-    except PrivateAddress:
+    except (PrivateAddress, Unresolvable):
         return True
     return False
 
@@ -90,32 +98,39 @@ def host_allowed(url: str, domains: list[str]) -> bool:
 # ── Egress proxy ─────────────────────────────────────────────────────
 
 
-def _relay(a: socket.socket, b: socket.socket) -> None:
-    sockets = [a, b]
-    while True:
-        ready, _, _ = select.select(sockets, [], [], IDLE_SECONDS)
-        if not ready:
-            return
-        for s in ready:
-            data = s.recv(65_536)
-            if not data:
+def _relay(client: socket.socket, upstream: socket.socket, *, both_ways: bool) -> None:
+    """Copy bytes until a side closes or IDLE_SECONDS pass. both_ways=False copies
+    only upstream → client (plain HTTP: the request was already sent whole)."""
+    with selectors.DefaultSelector() as sel:  # epoll on Linux: no 1024-descriptor limit
+        sel.register(upstream, selectors.EVENT_READ, client)
+        if both_ways:
+            sel.register(client, selectors.EVENT_READ, upstream)
+        while True:
+            events = sel.select(IDLE_SECONDS)
+            if not events:
                 return
-            (b if s is a else a).sendall(data)
+            for key, _ in events:
+                data = key.fileobj.recv(65_536)
+                if not data:
+                    return
+                key.data.sendall(data)
 
 
-def parse_proxy_request(head: bytes, rest: bytes) -> tuple[str, str, int, bytes]:
-    """Return (method, host, port, bytes to send upstream first).
+def parse_proxy_request(head: bytes, rest: bytes) -> tuple[str, str, int, bytes, int]:
+    """Return (method, host, port, bytes to send upstream first, body bytes still to read).
 
     CONNECT host:port opens a tunnel (HTTPS, WSS). An absolute-URI request
-    (plain HTTP, WS) is rewritten to origin form with "Connection: close", so
-    one upstream connection carries one request and a reused proxy connection
-    can never send a request for another host to this address.
+    (plain HTTP) is rewritten to origin form with "Connection: close" and sent
+    whole; after it only the response is relayed and the client connection is
+    closed, so a reused proxy connection never carries a request for another
+    host to this address. A chunked request body is refused (browsers send
+    Content-Length).
     """
     lines = head.decode("latin-1").split("\r\n")
     method, target, version = lines[0].split(" ", 2)
     if method.upper() == "CONNECT":
         host, _, port = target.rpartition(":")
-        return "CONNECT", host.strip("[]"), int(port), rest
+        return "CONNECT", host.strip("[]"), int(port), rest, 0
     parts = urllib.parse.urlsplit(target)
     if parts.scheme != "http" or not parts.hostname:
         raise ValueError("only absolute http:// URLs or CONNECT")
@@ -123,14 +138,25 @@ def parse_proxy_request(head: bytes, rest: bytes) -> tuple[str, str, int, bytes]
     headers = [h for h in lines[1:]
                if not h.lower().startswith(("proxy-connection:", "connection:", "keep-alive:",
                                             "proxy-authorization:"))]
+    if any(h.lower().startswith("transfer-encoding:") for h in headers):
+        raise ValueError("chunked request bodies are not supported")
+    length = 0
+    for h in headers:
+        if h.lower().startswith("content-length:"):
+            length = int(h.split(":", 1)[1].strip())
+    if len(rest) > length:
+        raise ValueError("pipelined requests are not supported")
     first = ("\r\n".join([f"{method} {path} {version}", *headers, "Connection: close"])
              + "\r\n\r\n").encode("latin-1") + rest
-    return method, parts.hostname, parts.port or 80, first
+    return method, parts.hostname, parts.port or 80, first, length - len(rest)
 
 
 class _ProxyHandler(socketserver.BaseRequestHandler):
     def handle(self):
-        client = self.request
+        with contextlib.suppress(OSError):  # resets and timeouts are routine for a browser proxy
+            self._handle(self.request)
+
+    def _handle(self, client: socket.socket) -> None:
         client.settimeout(IDLE_SECONDS)
         buf = b""
         while b"\r\n\r\n" not in buf:
@@ -140,27 +166,45 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
             buf += chunk
         head, rest = buf.split(b"\r\n\r\n", 1)
         try:
-            method, host, port, first = parse_proxy_request(head, rest)
+            method, host, port, first, body_left = parse_proxy_request(head, rest)
         except ValueError:
             return client.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
         try:
-            family, address = resolve_public(host, port)
+            addresses = resolve_public(host, port)
         except PrivateAddress as exc:
-            self.server.blocked.append(f"{host}:{port}")
+            if not self.server.closed:
+                self.server.blocked.append(f"{host}:{port}")
             print(f"[browser] egress refused: {exc}", flush=True)
             return client.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
-        try:
-            upstream = socket.socket(family, socket.SOCK_STREAM)
-            upstream.settimeout(IDLE_SECONDS)
-            upstream.connect(address)  # the address that was checked, not a new lookup
-        except OSError:
+        except Unresolvable:
+            return client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+        upstream = None
+        for family, address in addresses:  # only addresses that were checked; no new lookup
+            try:
+                upstream = socket.socket(family, socket.SOCK_STREAM)
+                upstream.settimeout(IDLE_SECONDS)
+                upstream.connect(address)
+                break
+            except OSError:
+                upstream.close()
+                upstream = None
+        if upstream is None:
             return client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
         with upstream:
             if method == "CONNECT":
                 client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            if first:
-                upstream.sendall(first)
-            _relay(client, upstream)
+                if first:
+                    upstream.sendall(first)
+                return _relay(client, upstream, both_ways=True)
+            upstream.sendall(first)
+            while body_left > 0:
+                chunk = client.recv(min(body_left, 65_536))
+                if not chunk:
+                    return
+                upstream.sendall(chunk)
+                body_left -= len(chunk)
+            _relay(client, upstream, both_ways=False)
+        # Returning closes the client connection: one plain-HTTP request per connection.
 
 
 class EgressProxy(socketserver.ThreadingTCPServer):
@@ -169,6 +213,7 @@ class EgressProxy(socketserver.ThreadingTCPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), _ProxyHandler)
         self.blocked: list[str] = []
+        self.closed = False
         self._thread = threading.Thread(target=self.serve_forever, daemon=True)
 
     @property
@@ -180,6 +225,7 @@ class EgressProxy(socketserver.ThreadingTCPServer):
         return self
 
     def __exit__(self, *exc):
+        self.closed = True
         self.shutdown()
         self.server_close()
 
@@ -249,8 +295,9 @@ def run(url: str, steps: list, allowed_domains: list[str] | None = None) -> dict
             title, final_url = page.title(), page.url
         finally:
             browser.close()
-        if proxy.blocked:
-            raise PrivateAddress("the page tried to reach a private address; content withheld")
+        blocked = list(proxy.blocked)  # browser closed: no new page connections
+    if blocked:
+        raise PrivateAddress("the page tried to reach a private address; content withheld")
     return {"title": title, "text": text, "url": final_url}
 
 

@@ -942,5 +942,100 @@ class TestReviewSecondRound(PackTestCase):
     def test_huge_numeric_host_does_not_raise(self):
         self.assertFalse(common.is_private_url("http://" + "1" * 5000 + "/"))
 
+
+# ── Regressions from the third independent review (2026-12-08) ──────
+
+
+class TestReviewThirdRound(PackTestCase):
+    def test_ordinary_messages_are_never_redacted(self):
+        for text in ("escribí un poema sobre el mar", "completá la frase: el que madruga",
+                     "refill the tank now", "escribí un mail a Juan diciendo hola",
+                     "navegador https://x.com y escribí qué ves"):
+            with self.subTest(text=text):
+                self.assertEqual(browser.redact_typed_values(text), text)
+
+    def test_escaped_or_odd_values_never_leak_partly(self):
+        for msg in ('navegador: https://x.com | fill "Clave" "pa\\"ss word"',
+                    'navegador: https://x.com | fill Clave pass"word with"',
+                    "navegador: https://x.com | escribí 'Clave' 'unterminated"):
+            with self.subTest(msg=msg):
+                out = browser.redact_typed_values(msg)
+                for piece in ("ss word", "word with", "unterminated"):
+                    self.assertNotIn(piece, out)
+
+    def test_dollar_lookahead_crosses_lines(self):
+        self.assertIsNone(skills_pack.classify("buscá\n$300 en el resumen"))
+
+    def test_site_local_ipv6_is_private(self):
+        self.assertTrue(common.is_private_url("http://[fec0::1]/"))
+        server = _load_browser_server()
+        import ipaddress
+        self.assertTrue(server.ip_blocked(ipaddress.ip_address("fec0::1")))
+
+
+class TestReviewProxyThirdRound(TestReviewEgressProxy):
+    def test_unresolvable_names_are_not_counted_as_private(self):
+        import socket as s
+        with mock.patch.object(self.server.socket, "getaddrinfo", side_effect=s.gaierror("nx")), \
+                self.server.EgressProxy() as proxy:
+            out = self._ask(proxy, b"CONNECT dead.example:443 HTTP/1.1\r\n\r\n")
+        self.assertTrue(out.startswith(b"HTTP/1.1 502"))
+        self.assertEqual(proxy.blocked, [])
+
+    def test_a_reused_connection_never_reaches_the_first_upstream(self):
+        import socket as s
+        import threading
+        upstream = s.socket()
+        upstream.bind(("127.0.0.1", 0))
+        upstream.listen(1)
+        port = upstream.getsockname()[1]
+        received = []
+
+        def serve():  # ignores "Connection: close" and keeps reading
+            conn, _ = upstream.accept()
+            with conn:
+                conn.settimeout(2)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
+                try:
+                    while True:
+                        data = conn.recv(65536)
+                        if not data:
+                            break
+                        received.append(data)
+                except OSError:
+                    pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        real_blocked = self.server.ip_blocked
+        infos = [(2, 1, 6, "", ("127.0.0.1", port))]
+        with mock.patch.object(self.server.socket, "getaddrinfo", return_value=infos), \
+                mock.patch.object(self.server, "ip_blocked",
+                                  side_effect=lambda ip: str(ip) != "127.0.0.1" and real_blocked(ip)), \
+                self.server.EgressProxy() as proxy, s.socket(s.AF_INET, s.SOCK_STREAM) as c:
+            c.settimeout(5)
+            c.connect(("127.0.0.1", proxy.server_address[1]))
+            c.sendall(f"GET http://a.example:{port}/ HTTP/1.1\r\nHost: a.example\r\n\r\n".encode())
+            first = c.recv(65536)
+            try:
+                c.sendall(b"GET http://victim.example/secret HTTP/1.1\r\nCookie: s=1\r\n\r\n")
+                rest = c.recv(65536)
+            except OSError:
+                rest = b""
+        upstream.close()
+        self.assertTrue(first.endswith(b"ok"))
+        self.assertEqual(rest, b"")  # the proxy closed the client connection
+        self.assertNotIn(b"victim.example", b"".join(received))
+
+    def test_pipelined_and_chunked_requests_are_refused(self):
+        server = self.server
+        with self.assertRaises(ValueError):
+            server.parse_proxy_request(b"GET http://a.example/ HTTP/1.1\r\nHost: a",
+                                       b"GET http://b.example/ HTTP/1.1\r\n\r\n")
+        with self.assertRaises(ValueError):
+            server.parse_proxy_request(b"POST http://a.example/ HTTP/1.1\r\nTransfer-Encoding: chunked", b"")
+        method, host, port, first, left = server.parse_proxy_request(
+            b"POST http://a.example:8080/f HTTP/1.1\r\nContent-Length: 10", b"12345")
+        self.assertEqual((host, port, left), ("a.example", 8080, 5))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

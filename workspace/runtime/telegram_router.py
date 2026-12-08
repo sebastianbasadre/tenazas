@@ -1096,7 +1096,7 @@ def handle_non_skill(text: str, chat_id: str = CHAT_ID) -> str:
         try:
             from obs import log_router_decision
             log_router_decision(
-                query=text, route="guardrail", path="early_return",
+                query=_redact_typed(text), route="guardrail", path="early_return",
                 skill=None, guardrail_hit=True, used_llm=False,
                 latency_ms=0, success=True, chat_id=chat_id)
         except Exception:
@@ -1573,13 +1573,15 @@ def _process_update(token: str, update: dict, allowed: set):
     _t0 = _time.perf_counter()
 
     if intercept:
+        # What gets stored or logged from here on: a browser step's typed values hidden.
+        safe_text = _redact_typed(text)
         _log({"action": "intercepted", "category": category, "text": text[:80]})
         send_typing(token, chat_id)
 
         # Check implicit feedback (repeat query within 2 min)
         try:
             from skill_feedback import check_repeat
-            check_repeat(chat_id, text, category)
+            check_repeat(chat_id, safe_text, category)
         except Exception:
             pass
 
@@ -1605,7 +1607,7 @@ def _process_update(token: str, update: dict, allowed: set):
                 log.warning("composer failed source=%s: %s", composer_source, e)
                 try:
                     from obs import log_failure
-                    log_failure(query=text, route=category, path="composer",
+                    log_failure(query=safe_text, route=category, path="composer",
                                 reason=f"composer_exception: {e}",
                                 severity="medium")
                 except Exception:
@@ -1623,7 +1625,7 @@ def _process_update(token: str, update: dict, allowed: set):
                 try:
                     from obs import log_failure
                     sev = "high" if route_method == "raw" else "medium"
-                    log_failure(query=text, route=category, path=route_method,
+                    log_failure(query=safe_text, route=category, path=route_method,
                                 reason="composer_fallback",
                                 response_preview=response, severity=sev)
                 except Exception:
@@ -1642,12 +1644,12 @@ def _process_update(token: str, update: dict, allowed: set):
         try:
             from obs import log_router_decision, log_skill_run
             log_router_decision(
-                query=text, route=category, path=route_method,
+                query=safe_text, route=category, path=route_method,
                 skill=category, guardrail_hit=False,
                 used_llm=(route_method == "humanize"),
                 latency_ms=_latency, success=True, chat_id=chat_id)
             log_skill_run(
-                skill=category, query=text, ok=True,
+                skill=category, query=safe_text, ok=True,
                 route=route_method, latency_ms=_latency)
         except Exception:
             pass
@@ -1655,15 +1657,15 @@ def _process_update(token: str, update: dict, allowed: set):
         # Save to short-term memory (only important topics)
         try:
             from user_memory import add_context, is_worth_remembering
-            if is_worth_remembering(text, category):
-                add_context(text, category, response[:80])
+            if is_worth_remembering(safe_text, category):
+                add_context(safe_text, category, response[:80])
         except Exception:
             pass
 
         # Send with feedback buttons for skills
         try:
             from skill_feedback import send_with_feedback
-            send_with_feedback(token, chat_id, response, text, category)
+            send_with_feedback(token, chat_id, response, safe_text, category)
         except Exception:
             send_message(token, chat_id, response)
     else:
@@ -1688,12 +1690,12 @@ def _process_update(token: str, update: dict, allowed: set):
             from obs import log_router_decision
             if route_info.get("used_coordinator"):
                 log_router_decision(
-                    query=text, route="agent_coordinator", path=route_info.get("strategy", "unknown"),
+                    query=_redact_typed(text), route="agent_coordinator", path=route_info.get("strategy", "unknown"),
                     skill=None, guardrail_hit=False, used_llm=False,
                     latency_ms=_latency, success=bool(response), chat_id=chat_id)
             else:
                 log_router_decision(
-                    query=text, route="chat_free", path="llm_chat",
+                    query=_redact_typed(text), route="chat_free", path="llm_chat",
                     skill=None, guardrail_hit=False, used_llm=True,
                     latency_ms=_latency, success=bool(response), chat_id=chat_id)
         except Exception:

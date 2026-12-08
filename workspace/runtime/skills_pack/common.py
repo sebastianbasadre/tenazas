@@ -69,6 +69,7 @@ def log(event: dict) -> None:
 PRIVATE_HOST_RE = re.compile(
     r"^(?:localhost|.*\.localhost$|.*\.local$|.*\.lan$|.*\.internal$|.*\.home\.arpa$)$", re.I)
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")
+_SITE_LOCAL = ipaddress.ip_network("fec0::/10")  # deprecated, but some LANs still use it
 
 
 def ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -77,7 +78,8 @@ def ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
         ip = ip.ipv4_mapped
     return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
             or ip.is_multicast or ip.is_unspecified
-            or (isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT))
+            or (isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT)
+            or (isinstance(ip, ipaddress.IPv6Address) and ip in _SITE_LOCAL))
 
 
 def _literal_ip(host: str):
