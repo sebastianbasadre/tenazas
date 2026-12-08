@@ -58,7 +58,8 @@ _URL = r"https?://\S+"
 
 # Words that belong to existing skills. A pack route never takes a message that has them:
 # expenses (skill:expense), reminders, mail, job search, arr-monitor (series and movies).
-_EXPENSE = r"gast\w*|pagu[eé]|compr[eé]|\$\s*\d|\d+\s*(?:pesos|mangos|lucas|usd|d[oó]lares)"
+_EXPENSE = r"gast\w*|pagu[eé]|compr[eé]|\d+\s*(?:pesos|mangos|lucas|usd|d[oó]lares)"
+_AMOUNT = r"(?!.*\$\s*\d)"  # "$5000" (no word boundary before "$", so it is its own lookahead)
 _REMINDER = (r"lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|ma[ñn]ana|hoy|pasado|"
              r"vence\w*|vencimiento|turno|cumple\w*|pagar|llamar|a\s+las|\d{1,2}(?::\d{2})?\s*(?:hs?|am|pm)|"
              r"el\s+\d{1,2}\b|\d{1,2}/\d{1,2}")
@@ -74,7 +75,7 @@ ROUTES: list[tuple[str, re.Pattern]] = [
                                      r"\bskill[- ]guard\b", _I)),
     ("skill:notes", re.compile(r"(?:busc[aá]\w*|encontr[aá]\w*)\s+(?:en\s+)?mis\s+notas\b|"
                                r"^\s*(?:tenazas[,:]?\s*)?(?:anot[aá](?:me)?|nota|apunt[aá])\s*[:,-]?\s+"
-                               r"(?!.*\b(?:" + _EXPENSE + r")\b)(?!.*\bgastos?\b)(?!en\s+el\s+grafo)", _I)),
+                               r"(?!.*\b(?:" + _EXPENSE + r")\b)" + _AMOUNT + r"(?!.*\bgastos?\b)(?!en\s+el\s+grafo)", _I)),
     ("skill:browser", re.compile(r"\bnavegador\b.*" + _URL + r"|" + _URL + r".*\bnavegador\b", _I | re.S)),
     ("skill:summarize", re.compile(r"\b(?:resum[ií]\w*|tl;?dr|de\s+qu[eé]\s+(?:trata|habla))\b.*" + _URL +
                                    r"|^\s*" + _URL + r"\s*$"
@@ -90,14 +91,14 @@ ROUTES: list[tuple[str, re.Pattern]] = [
                                 r"\b(?:los|mis)\s+issues\b|\bissues\s+(?:abiert[oa]s|pendientes|del\s+repo)\b)"
                                 r"|\bPRs?\b")),
     ("skill:knowledge-graph", re.compile(r"^\s*(?:tenazas[,:]?\s*)?(?:record[aá]|acordate)\s+que\s+"
-                                         r"(?!.*\b(?:" + _REMINDER + r")\b)(?!.*\b(?:" + _EXPENSE + r")\b)"
+                                         r"(?!.*\b(?:" + _REMINDER + r")\b)(?!.*\b(?:" + _EXPENSE + r")\b)" + _AMOUNT +
                                          r".+\s+(?:es\s+(?:un|una)|depende\s+de|est[aá]\s+en|pertenece\s+a|"
                                          r"usa|corre\s+en|se\s+conecta\s+a)\s+|"
                                          r"\bqu[eé]\s+sab[eé]s\s+(?:de|del|sobre)\b(?!.*\b(?:" + _MAIL + r")\b)|"
                                          r"\bqu[eé]\s+depende\s+de\b", _I)),
     ("skill:web-search", re.compile(r"^\s*(?:tenazas[,:]?\s*)?(?:busc[aá](?:me)?|buscar|google[aá]\w*|search|"
                                     r"investig[aá])\b(?!.*\b(?:" + "|".join((_MAIL, _JOBS, _MEDIA, _EXPENSE)) +
-                                    r"|notas|recordatorios?)\b)", _I)),
+                                    r"|notas|recordatorios?)\b)" + _AMOUNT, _I)),
 ]
 
 

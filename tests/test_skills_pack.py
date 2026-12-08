@@ -756,14 +756,15 @@ class TestReviewBrowser(PackTestCase):
         with self.assertRaises(ValueError):
             server.run("https://example.com", [{"click": "A"}], [])  # steps need a domain list
 
-        route = mock.MagicMock()
-        route.request.url = "https://public.example/start"
-        route.fetch.return_value = mock.MagicMock(status=302,
-                                                  headers={"location": "http://192.168.2.1/admin"})
-        with mock.patch.object(server, "host_is_private", side_effect=lambda u: "192.168." in u):
+        # Addresses are the egress proxy's job (TestReviewEgressProxy); the route only
+        # refuses schemes that are not web or inline content.
+        for url, allowed in (("file:///etc/passwd", False), ("chrome://settings", False),
+                             ("https://public.example/start", True), ("data:text/html,x", True)):
+            route = mock.MagicMock()
+            route.request.url = url
             server._guard(route)
-        route.abort.assert_called_once()
-        route.fulfill.assert_not_called()
+            self.assertEqual(route.continue_.called, allowed, url)
+            self.assertEqual(route.abort.called, not allowed, url)
 
 
 class TestReviewSkillGuardAndLessons(PackTestCase):
@@ -814,6 +815,132 @@ class TestReviewSkillGuardAndLessons(PackTestCase):
         self.assertNotIn("# viejo", text)
         self.assertEqual(text.count("## Lecciones"), 1)
 
+
+# ── Regressions from the second independent review (2026-12-08) ─────
+
+
+def _load_browser_server():
+    sys.modules.setdefault("playwright", mock.MagicMock())
+    sys.modules.setdefault("playwright.sync_api", mock.MagicMock())
+    sys.path.insert(0, str(ROOT / "tools" / "browser_service"))
+    try:
+        import importlib
+        return importlib.import_module("server")
+    finally:
+        sys.path.pop(0)
+
+
+class TestReviewEgressProxy(unittest.TestCase):
+    """The browser's egress proxy: one lookup, checked, and a connection to that address."""
+
+    def setUp(self):
+        self.server = _load_browser_server()
+
+    def _ask(self, proxy, raw: bytes) -> bytes:
+        import socket as s
+        # A raw connect to the literal address: create_connection would call the
+        # getaddrinfo that some tests replace.
+        with s.socket(s.AF_INET, s.SOCK_STREAM) as c:
+            c.settimeout(5)
+            c.connect(("127.0.0.1", proxy.server_address[1]))
+            c.sendall(raw)
+            chunks = []
+            while True:
+                data = c.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+        return b"".join(chunks)
+
+    def test_private_targets_are_refused_and_recorded(self):
+        with self.server.EgressProxy() as proxy:
+            out = self._ask(proxy, b"CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: x\r\n\r\n")
+            self.assertTrue(out.startswith(b"HTTP/1.1 403"))
+            out = self._ask(proxy, b"GET http://192.168.2.6:11434/api HTTP/1.1\r\nHost: x\r\n\r\n")
+            self.assertTrue(out.startswith(b"HTTP/1.1 403"))
+            infos = [(2, 1, 6, "", ("10.0.0.5", 443))]
+            with mock.patch.object(self.server.socket, "getaddrinfo", return_value=infos):
+                out = self._ask(proxy, b"CONNECT evil.example:443 HTTP/1.1\r\n\r\n")
+            self.assertTrue(out.startswith(b"HTTP/1.1 403"))
+            self.assertEqual(len(proxy.blocked), 3)
+
+    def test_connects_to_the_checked_address_with_one_lookup(self):
+        import socket as s
+        import threading
+        upstream = s.socket()
+        upstream.bind(("127.0.0.1", 0))
+        upstream.listen(1)
+        port = upstream.getsockname()[1]
+        received = []
+
+        def serve():
+            conn, _ = upstream.accept()
+            with conn:
+                received.append(conn.recv(65536))
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+        threading.Thread(target=serve, daemon=True).start()
+        lookups = []
+
+        def fake_getaddrinfo(host, p, **kw):
+            lookups.append(host)
+            # first answer is the checked one; a rebinding second answer would be private
+            return [(2, 1, 6, "", ("127.0.0.1", p))] if len(lookups) == 1 else \
+                [(2, 1, 6, "", ("192.168.2.6", p))]
+
+        real_blocked = self.server.ip_blocked
+        with mock.patch.object(self.server.socket, "getaddrinfo", side_effect=fake_getaddrinfo), \
+                mock.patch.object(self.server, "ip_blocked",
+                                  side_effect=lambda ip: str(ip) != "127.0.0.1" and real_blocked(ip)), \
+                self.server.EgressProxy() as proxy:
+            out = self._ask(proxy, f"GET http://rebind.example:{port}/x?y=1 HTTP/1.1\r\n"
+                                   f"Host: rebind.example\r\nProxy-Connection: keep-alive\r\n\r\n".encode())
+        upstream.close()
+        self.assertTrue(out.endswith(b"ok"))
+        self.assertEqual(lookups, ["rebind.example"])
+        self.assertTrue(received[0].startswith(b"GET /x?y=1 HTTP/1.1\r\n"))
+        self.assertIn(b"Connection: close", received[0])
+        self.assertNotIn(b"Proxy-Connection", received[0])
+
+    def test_chromium_cannot_bypass_the_proxy(self):
+        opts = self.server.launch_options("http://127.0.0.1:1")
+        self.assertEqual(opts["proxy"]["server"], "http://127.0.0.1:1")
+        for flag in ("--proxy-bypass-list=<-loopback>", "--disable-quic",
+                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"):
+            self.assertIn(flag, opts["args"])
+
+    def test_token_must_be_real(self):
+        for bad in ("", "changeme", "replace-with-random-32-byte-token", "short"):
+            self.assertFalse(self.server.token_ok(bad))
+        self.assertTrue(self.server.token_ok("a" * 64))
+
+
+class TestReviewSecondRound(PackTestCase):
+    def test_typed_values_never_reach_router_logs_or_turns(self):
+        msg = 'navegador: https://x.com | fill "Clave" "s3cret0" | completá Usuario yo@x.com'
+        self.assertNotIn("s3cret0", browser.redact_typed_values(msg))
+        self.assertNotIn("yo@x.com", browser.redact_typed_values(msg))
+        self_improve.record_turn("1", "skill:browser", msg, "ok")
+        self.assertNotIn("s3cret0", self_improve._turn_path().read_text(encoding="utf-8"))
+        import telegram_router
+        with mock.patch.object(telegram_router.log, "info") as info:
+            telegram_router._log({"action": "incoming", "text": msg})
+        self.assertNotIn("s3cret0", info.call_args.args[0])
+
+    def test_portfolio_spelling_also_exports(self):
+        with mock.patch.dict(os.environ, {"TENAZAS_FINANCE_SHEET_ID": "sheet"}), \
+                mock.patch.object(google_workspace, "portfolio_rows", return_value=[["d", "AL30", 1, 2]]):
+            out = google_workspace.handle("", "exportá el portfolio a la planilla")
+        self.assertEqual(self.enqueued[0]["action_name"], "pack:google-workspace:append_rows")
+        self.assertIn("Propuesta", out["output"])
+
+    def test_dollar_amounts_are_left_to_expenses(self):
+        for text in ("anotá: $5000 super", "buscá $ 300 en el resumen"):
+            with self.subTest(text=text):
+                self.assertIsNone(skills_pack.classify(text))
+
+    def test_huge_numeric_host_does_not_raise(self):
+        self.assertFalse(common.is_private_url("http://" + "1" * 5000 + "/"))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

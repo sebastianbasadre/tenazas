@@ -87,6 +87,8 @@ def _literal_ip(host: str):
         return ipaddress.ip_address(host.split("%")[0])
     except ValueError:
         pass
+    if len(host) > 64:  # no numeric address is this long; int() would refuse 4300+ digits
+        return None
     parts = host.split(".")
     if not 1 <= len(parts) <= 4 or not all(
             re.fullmatch(r"0x[0-9a-f]*|0[0-7]*|[1-9]\d*", p, re.I) for p in parts):

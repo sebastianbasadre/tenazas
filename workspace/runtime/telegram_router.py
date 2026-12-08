@@ -70,7 +70,17 @@ _handler.setFormatter(logging.Formatter("%(message)s"))
 log.addHandler(_handler)
 
 
+try:
+    from skills_pack.browser import redact_typed_values as _redact_typed
+except Exception:  # the pack is optional; without it there is nothing to redact
+    def _redact_typed(text):
+        return text
+
+
 def _log(entry: dict):
+    # A browser step may carry a password ("fill \"Clave\" \"…\""): never log its value.
+    if isinstance(entry.get("text"), str):
+        entry["text"] = _redact_typed(entry["text"])
     entry["ts"] = datetime.now().astimezone().isoformat()
     log.info(json.dumps(entry, ensure_ascii=False))
 
@@ -1401,7 +1411,7 @@ def _process_update(token: str, update: dict, allowed: set):
         return
 
     # Record user message in history
-    _append_history(chat_id, "user", text)
+    _append_history(chat_id, "user", _redact_typed(text))
 
     # ── Text-based approval/status commands ──
     text_lower = text.lower().strip()

@@ -122,7 +122,7 @@ _DRIVE_RE = re.compile(r"(?:busc[aá]\w*|encontr[aá]\w*)\s+(?:en\s+(?:mi\s+)?dr
 def handle(skill_cat: str, query: str, skill: dict | None = None) -> dict:
     q = query.lower()
     try:
-        if re.search(r"(export|pas[aá]|volc[aá]|guard[aá])\w*.{0,30}(portafolio|cartera)"
+        if re.search(r"(export|pas[aá]|volc[aá]|guard[aá])\w*.{0,30}(portafolio|portfolio|cartera)"
                      r".{0,30}(planilla|sheet)", q):
             sheet_id = os.environ.get("TENAZAS_FINANCE_SHEET_ID", "").strip()
             if not sheet_id:

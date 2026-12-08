@@ -36,7 +36,7 @@ Cada skill toma la idea de uno de los skills más instalados de ClawHub (datos d
 
 - Las acciones del pack se aprueban solo con el botón de su mensaje. `aprobar <texto>` las ignora, porque un texto como "navegador" podría coincidir con otra propuesta pendiente.
 - Cada propuesta lleva un hash de su contenido en el destino que ve `approval_queue`. Dos propuestas con el mismo resumen y distinto contenido generan dos aprobaciones distintas, y nunca se cambia lo que estás aprobando.
-- Los valores que el navegador escribe (`fill`) no aparecen en el mensaje de aprobación, en la cola ni en los logs; solo en `pending_actions.json` hasta que la acción corre o vence.
+- Los valores que el navegador escribe (`fill`) no aparecen en el mensaje de aprobación, en la cola, en los logs del router, en el historial de conversación ni en el registro de correcciones; quedan solo en `pending_actions.json` hasta que la acción corre o vence, y en tu propio mensaje en el chat de Telegram.
 
 ## Rutas
 
@@ -45,7 +45,8 @@ Los skills del pack no toman mensajes que traen palabras de otros skills: gastos
 ## Límites conocidos
 
 - `summarize` y `web-search` rechazan direcciones privadas por nombre (`localhost`, `.local`, `.lan`, `.internal`, `.home.arpa`), por IP literal en cualquier forma (decimal, hexadecimal, octal, IPv6 con IPv4 adentro, CGNAT/Tailscale) y resolviendo el dominio, también en cada redirección. Un dominio que cambia su respuesta entre esa consulta y la descarga (DNS rebinding) todavía pasa.
-- El navegador revisa cada pedido, cada redirección y cada WebSocket, bloquea los service workers y, al terminar, revisa todos los pedidos que hizo la página: si alguno fue a una dirección privada, no devuelve nada. En una cadena de redirecciones de más de un salto, el pedido GET a esa dirección puede llegar a salir antes de que se detecte; lo que se bloquea es que su contenido vuelva. Las acciones corren solo mientras la página está en un dominio de `TENAZAS_BROWSER_ACTION_DOMAINS`: si un clic la lleva a otro, el resto de los pasos no corre.
+- El navegador sale a internet solo a través de un proxy propio que corre dentro del servicio: Chromium no resuelve nombres ni se conecta por su cuenta (QUIC y WebRTC por fuera del proxy están apagados). El proxy resuelve cada nombre una vez, lo rechaza si alguna dirección es privada y se conecta a la dirección que comprobó. Eso cubre las redirecciones de cualquier largo, los WebSockets, los pedidos que hace el JavaScript de la página y los dominios que cambian su respuesta (DNS rebinding). Si la página intentó llegar a una dirección privada, no devuelve nada.
+- Las acciones corren solo mientras la página está en un dominio de `TENAZAS_BROWSER_ACTION_DOMAINS`: se comprueba antes de cada paso y otra vez justo antes de escribir. Si una página permitida redirige con JavaScript en el instante entre esa comprobación y la escritura, el valor podría escribirse en otro dominio; por eso solo conviene permitir dominios en los que confiás.
 - `documents` no lee PDFs escaneados (no hace OCR).
 - El grafo entiende solo las frases documentadas en `knowledge_graph.py`; "recordá que X es el/la …" ya no se guarda en el grafo, porque esas frases suelen ser recordatorios.
 - La imagen del contenedor no trae `yt-dlp`; hasta agregarlo, los resúmenes de YouTube responden que falta.

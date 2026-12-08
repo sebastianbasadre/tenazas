@@ -69,6 +69,15 @@ def parse_steps(text: str) -> tuple[str, list[dict]]:
     return url_match.group(0), steps
 
 
+_FILL_VALUE_RE = re.compile(r"""((?:fill|complet[aá]|escrib[ií])\s+(?:"[^"]*"|'[^']*'|\S+)\s+)(?:"[^"]*"|'[^']*'|\S+)""",
+                            re.I)
+
+
+def redact_typed_values(text: str) -> str:
+    """Hide the value of every fill step in a raw message, for logs and history."""
+    return _FILL_VALUE_RE.sub(lambda m: m.group(1) + '"•••"', text or "")
+
+
 def describe_steps(steps: list[dict]) -> str:
     """Human-readable steps. Typed values are hidden: they may be passwords, and this
     text is stored in the approval queue, its log and the Telegram message."""

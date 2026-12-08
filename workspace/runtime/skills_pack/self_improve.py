@@ -66,7 +66,9 @@ def is_correction(text: str) -> bool:
 
 def record_turn(chat_id: str, category: str, user_text: str, reply: str) -> None:
     """Called by the router after Tenazas answers."""
-    data = {"chat_id": str(chat_id), "category": category, "user_text": user_text[:300],
+    from .browser import redact_typed_values
+    data = {"chat_id": str(chat_id), "category": category,
+            "user_text": redact_typed_values(user_text)[:300],
             "reply": reply[:600], "ts": time.time()}
     _turn_path().write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
