@@ -96,5 +96,34 @@ En ChatGPT: "buscá en mis notas skills pack" tiene que encontrar la nota del
 (bundle sha256 `0f73a684…`). El instalador de esa versión dejó `tenazas-tunnel`
 apagado al parar el gateway; se arrancó a mano. El instalador actual lo vuelve a
 arrancar después del cambio y, si no puede, lo informa en su salida (`"tunnel"`)
-sin volver atrás la release. Pendiente al escribir esto: `write:notes` en Auth0,
-Refresh en ChatGPT y la prueba desde ChatGPT.
+sin volver atrás la release.
+
+Verificado desde ChatGPT el 2026-12-08 a las 22:14 (hora del NAS): `add_note` guardó
+"(ChatGPT) prueba de auth0" en `Tenazas/Inbox/2026-12-08.md`.
+
+## Auth0 y reconexión (lo que costó el 2026-12-08)
+
+- La API de Auth0 ("Tenazas MCP Tunnel") tiene **RBAC activado** con permisos en el
+  token: un permiso nuevo hay que **crearlo en la API y además asignarlo al usuario**
+  (User Management → Users → Permissions). Solo crearlo no alcanza: el token sale sin
+  él y ChatGPT pide reconectar una y otra vez, o dice que la conexión "no incluye los
+  permisos necesarios", sin que el proxy registre ningún 403.
+- El proxy anuncia `read:tenazas`, `write:applications` y `write:notes`; los tres
+  tienen que existir en la API y estar asignados. `write:applications` no existía
+  en Auth0 hasta esa fecha.
+- Desconectar el conector en ChatGPT lo **desinstala**, pero la aplicación sigue
+  existiendo con su nombre ("Ya existe una aplicación con este nombre"). Para volver:
+  https://chatgpt.com/plugins → la aplicación Tenazas en los plugins personales →
+  Instalar/Conectar → login de Auth0 → Actualizar. Para crear una nueva: + → Add
+  custom MCP server → Connection: Tunnel con el `tunnel_…` (en
+  https://platform.openai.com/settings/organization/tunnels, o en la VM con
+  `sudo grep -rhoE 'tunnel_[0-9a-f]{32}' /etc /opt /var/lib /root /home`) → OAuth.
+- Una conversación ya abierta conserva el catálogo viejo: probar en una nueva.
+- Si los logs del proxy y del túnel están vacíos mientras ChatGPT falla, el corte
+  está antes de la VM (Auth0 o el conector), no en el servidor.
+
+## Pendiente
+
+- Telegram crea el archivo del día con permisos 600 (umask del proceso de openclaw);
+  si ChatGPT escribe después, el archivo conserva ese modo. Corregir antes de
+  sincronizar el vault con Obsidian como otro usuario.
